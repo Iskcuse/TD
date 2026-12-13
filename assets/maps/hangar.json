@@ -1,0 +1,1 @@
+{"doors": [{"label": "STORY", "rect": [48, 22, 112, 78], "sign": [58, 29, 92, 18]}, {"label": "MULTIPLAYER", "rect": [192, 22, 112, 78], "sign": [202, 29, 92, 18]}, {"label": "DUELS", "rect": [336, 22, 112, 78], "sign": [346, 29, 92, 18]}, {"label": "EVENT", "rect": [480, 22, 112, 78], "sign": [490, 29, 92, 18]}], "spawn": [320, 230], "floor_top": 112}

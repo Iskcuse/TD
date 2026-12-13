@@ -1,0 +1,233 @@
+extends Node
+## Автолоад Net: общее лобби по локальной сети (или виртуальной, например Radmin VPN).
+## Один игрок «создаёт лобби» (ENet-сервер), остальные находят его автоматически
+## (широковещательные пакеты UDP) или подключаются по IP. Все видят друг друга в ангаре:
+## имя, ID, позицию, анимацию. Связь «все со всеми» идёт через сервер (server relay Godot).
+
+signal players_changed
+signal lobbies_changed
+signal status_changed
+
+const PORT: int = 24680
+const DISCOVERY_PORT: int = 24681
+const SEND_RATE: float = 1.0 / 15.0
+const MAX_PLAYERS: int = 16
+
+## peer_id -> {id, name, pos, flip, frame, scene}
+var players: Dictionary = {}
+## ip -> {name, count, seen}
+var lobbies: Dictionary = {}
+var status: String = "Офлайн"
+var hosting: bool = false
+var scene: String = "lobby"
+
+var _listen: PacketPeerUDP = PacketPeerUDP.new()
+var _beacon: PacketPeerUDP = PacketPeerUDP.new()
+var _beacon_t: float = 0.0
+var _send_t: float = 0.0
+var _last_sent: Array = []
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected)
+	multiplayer.connection_failed.connect(_on_failed)
+	multiplayer.server_disconnected.connect(_on_server_gone)
+	# слушаем объявления лобби (если порт занят другой копией игры на этом ПК — не страшно)
+	_listen.bind(DISCOVERY_PORT)
+
+
+func online() -> bool:
+	var p: MultiplayerPeer = multiplayer.multiplayer_peer
+	return p != null and not (p is OfflineMultiplayerPeer) \
+		and p.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
+
+
+func connecting() -> bool:
+	var p: MultiplayerPeer = multiplayer.multiplayer_peer
+	return p != null and not (p is OfflineMultiplayerPeer) \
+		and p.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTING
+
+
+func _set_status(t: String) -> void:
+	status = t
+	status_changed.emit()
+
+
+## IPv4-адреса этого компьютера (их называют друзьям для подключения по IP).
+func local_ips() -> Array:
+	var out: Array = []
+	for a in IP.get_local_addresses():
+		if a.count(".") == 3 and not a.begins_with("127.") and not a.begins_with("169.254."):
+			out.append(a)
+	return out
+
+
+func host() -> void:
+	leave(false)
+	var peer: ENetMultiplayerPeer = ENetMultiplayerPeer.new()
+	var err: int = peer.create_server(PORT, MAX_PLAYERS)
+	if err != OK:
+		_set_status("Не удалось создать лобби (порт %d занят?)" % PORT)
+		return
+	multiplayer.multiplayer_peer = peer
+	hosting = true
+	_beacon.set_broadcast_enabled(true)
+	_set_status("Вы создали лобби. Ваш IP: %s" % ", ".join(local_ips()))
+	players_changed.emit()
+
+
+func join(ip: String) -> void:
+	ip = ip.strip_edges()
+	if not ip.is_valid_ip_address():
+		_set_status("Неверный IP: %s" % ip)
+		return
+	leave(false)
+	var peer: ENetMultiplayerPeer = ENetMultiplayerPeer.new()
+	var err: int = peer.create_client(ip, PORT)
+	if err != OK:
+		_set_status("Не удалось подключиться к %s" % ip)
+		return
+	multiplayer.multiplayer_peer = peer
+	_set_status("Подключение к %s…" % ip)
+
+
+func leave(say: bool = true) -> void:
+	if multiplayer.multiplayer_peer != null and not (multiplayer.multiplayer_peer is OfflineMultiplayerPeer):
+		multiplayer.multiplayer_peer.close()
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	hosting = false
+	players.clear()
+	_last_sent = []
+	if say:
+		_set_status("Офлайн")
+	players_changed.emit()
+
+
+# ---------- события сети ----------
+
+func _on_connected() -> void:
+	_set_status("Вы в лобби")
+
+
+func _on_failed() -> void:
+	leave(false)
+	_set_status("Не удалось подключиться")
+
+
+func _on_server_gone() -> void:
+	leave(false)
+	_set_status("Хост закрыл лобби")
+
+
+func _on_peer_connected(id: int) -> void:
+	# знакомимся с новым игроком
+	_hello.rpc_id(id, Game.player_id, Game.player_name, scene)
+	_last_sent = []
+
+
+func _on_peer_disconnected(id: int) -> void:
+	players.erase(id)
+	players_changed.emit()
+
+
+## Сообщить всем новое имя (после переименования).
+func announce() -> void:
+	if online():
+		_hello.rpc(Game.player_id, Game.player_name, scene)
+
+
+## Лобби/матч: чужие аватары видны только тем, кто тоже в лобби.
+func set_scene(s: String) -> void:
+	scene = s
+	if online():
+		_scene.rpc(s)
+
+
+## Своё положение в лобби (вызывается каждый кадр, отправка 15 раз в секунду и только при изменениях).
+func send_state(pos: Vector2, flip: bool, frame: int) -> void:
+	if not online():
+		return
+	_send_t -= get_process_delta_time()
+	if _send_t > 0.0:
+		return
+	_send_t = SEND_RATE
+	var st: Array = [pos.round(), flip, frame]
+	if st == _last_sent:
+		return
+	_last_sent = st
+	_state.rpc(pos, flip, frame)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _hello(pid: String, pname: String, pscene: String) -> void:
+	var from: int = multiplayer.get_remote_sender_id()
+	var p: Dictionary = players.get(from, {"pos": Vector2(320, 250), "flip": false, "frame": 0})
+	p["id"] = pid.left(16)
+	p["name"] = pname.left(16) if pname.strip_edges() != "" else "Игрок"
+	p["scene"] = pscene
+	players[from] = p
+	players_changed.emit()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _scene(s: String) -> void:
+	var from: int = multiplayer.get_remote_sender_id()
+	if players.has(from):
+		players[from]["scene"] = s
+		players_changed.emit()
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _state(pos: Vector2, flip: bool, frame: int) -> void:
+	var from: int = multiplayer.get_remote_sender_id()
+	if not players.has(from):
+		return
+	var p: Dictionary = players[from]
+	p["pos"] = Vector2(clampf(pos.x, 0, 640), clampf(pos.y, 0, 360))
+	p["flip"] = flip
+	p["frame"] = clampi(frame, 0, 63)  # кадр героя (+32 — покачивается)
+
+
+# ---------- поиск лобби в сети ----------
+
+func _process(delta: float) -> void:
+	var now: float = Time.get_ticks_msec() / 1000.0
+	var changed_l: bool = false
+	while _listen.get_available_packet_count() > 0:
+		var pkt: PackedByteArray = _listen.get_packet()
+		var ip: String = _listen.get_packet_ip()
+		var d: Variant = JSON.parse_string(pkt.get_string_from_utf8())
+		if d is Dictionary and d.get("game", "") == "zombie_td":
+			if not lobbies.has(ip):
+				changed_l = true
+			lobbies[ip] = {"name": str(d.get("name", "?")).left(16), "count": int(d.get("count", 1)), "seen": now}
+	for ip in lobbies.keys():
+		if now - float(lobbies[ip]["seen"]) > 4.0:
+			lobbies.erase(ip)
+			changed_l = true
+	if changed_l:
+		lobbies_changed.emit()
+	if hosting:
+		_beacon_t -= delta
+		if _beacon_t <= 0.0:
+			_beacon_t = 1.0
+			_broadcast()
+
+
+func _broadcast() -> void:
+	var msg: PackedByteArray = JSON.stringify({"game": "zombie_td", "name": Game.player_name,
+		"count": players.size() + 1}).to_utf8_buffer()
+	# общий адрес + широковещательный адрес каждой сети (у Radmin VPN это 26.255.255.255)
+	var targets: Array = ["255.255.255.255"]
+	for ip in local_ips():
+		var parts: PackedStringArray = ip.split(".")
+		if parts[0] == "26":
+			targets.append("26.255.255.255")
+		else:
+			targets.append("%s.%s.%s.255" % [parts[0], parts[1], parts[2]])
+	for t in targets:
+		_beacon.set_dest_address(t, DISCOVERY_PORT)
+		_beacon.put_packet(msg)

@@ -1,0 +1,10 @@
+# Godot
+.godot/
+export/
+builds/
+*.exe
+*.pck
+# служебное
+tools/__pycache__/
+_backup_v0_1/
+Claude outputs/
