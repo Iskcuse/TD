@@ -17,6 +17,8 @@ const CRATER: Texture2D = preload("res://assets/sprites/decal_crater.png")
 @onready var hud: Node = $Hud
 
 var map_id: String
+var mode: String = "normal"
+var mode_info: Dictionary = {}
 var map_info: Dictionary
 var curve: Curve2D
 var path_points: PackedVector2Array = PackedVector2Array()
@@ -42,6 +44,19 @@ var craters: Array = []
 ## Зажата ли «Зарядка» Лучемёта кнопкой в панели башни.
 var charge_button: bool = false
 var _auto_wait: float = 0.0
+# ---- общий бой (мультиплеер на одном поле) ----
+## coop — общий бой; host — этот ПК ведёт бой; remote — игрок, получающий бой от хоста.
+var coop: bool = false
+var host: bool = false
+var remote: bool = false
+var _by_nid: Dictionary = {}    # номер зомби -> Enemy
+var _towers_by_id: Dictionary = {}  # номер башни -> Tower
+var _next_nid: int = 0
+var _next_tid: int = 0
+var _sync_t: float = 0.0
+var _net_lives: int = -1
+var ghosts: Dictionary = {}     # игрок -> [id, позиция, вид, время]
+var _ghost_node: Node2D
 var _base_anim: float = 0.0
 
 
@@ -49,11 +64,18 @@ func _process(delta: float) -> void:
 	_base_anim += delta * 8.0
 	base_flag.frame = int(_base_anim) % 6
 	_auto_tick(delta)
+	if host:
+		_sync_t -= delta
+		if _sync_t <= 0.0:
+			_sync_t = 0.1
+			_send_sync()
+	if coop:
+		_ghost_node.queue_redraw()
 
 
 ## Auto: следующая волна сама, как только поле пусто (первая — через 3 с). Бонус за досрочный вызов не даётся.
 func _auto_tick(delta: float) -> void:
-	if not Game.auto_waves or game_over or not waves.can_call_next():
+	if remote or not Game.auto_waves or game_over or not waves.can_call_next():
 		_auto_wait = 0.0
 		return
 	if waves.current >= 0 and not enemies.is_empty():
@@ -67,6 +89,8 @@ func _auto_tick(delta: float) -> void:
 
 func _ready() -> void:
 	map_id = Game.current_map
+	mode = Game.current_mode if Data.MODES.has(Game.current_mode) else "normal"
+	mode_info = Data.MODES[mode]
 	map_info = Data.MAPS[map_id]
 	var d: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(map_info["data"]))
 	curve = Curve2D.new()
@@ -99,44 +123,76 @@ func _ready() -> void:
 	base_flag.hframes = 6
 	base_flag.offset = base_sprite.offset
 	base_sprite.add_child(base_flag)
-	money = int(map_info["money"])
+	money = money_scaled(int(map_info["money"]))
 	lives = int(map_info["lives"])
 	max_lives = lives
 	build.match_ref = self
 	build.selection_changed.connect(func(t: Tower) -> void: hud.show_tower(t))
 	build.hint.connect(func(text: String, ok: bool) -> void: hud.set_hint(text, ok))
 	waves.setup(map_info["waves"])
+	waves.endless = mode == "endless"
 	waves.spawn.connect(_spawn)
 	waves.wave_started.connect(_on_wave_started)
 	waves.wave_cleared.connect(_on_wave_cleared)
 	waves.all_cleared.connect(func() -> void: _finish(true))
 	hud.setup(self)
 	Audio.music("battle")
+	coop = Net.coop()
+	if coop:
+		host = Net.is_host()
+		remote = not host
+		waves.remote = remote
+		_ghost_node = Node2D.new()
+		_ghost_node.z_index = 140
+		_ghost_node.draw.connect(_draw_ghosts)
+		add_child(_ghost_node)
+		Net.register_match(self)
+		hud._update_toggles()
+		hud.refresh()
+
+
+func _exit_tree() -> void:
+	Net.unregister_match(self)
 
 
 # ---------- волны ----------
 
 func wave_reward(index: int) -> int:
-	return 15 + index * 3
+	return money_scaled(15 + index * 3)
+
+
+## Монеты в бою с учётом режима (Hard — меньше), но не меньше 1.
+func money_scaled(v: int) -> int:
+	return maxi(1, roundi(v * float(mode_info["money"])))
 
 
 func call_wave() -> void:
 	if game_over or not waves.can_call_next():
 		Audio.play("deny", 0.0)
 		return
+	if remote:
+		Net.req("wave", [])
+		return
 	waves.call_next()
 
 
 func _on_wave_started(index: int, early_bonus: int) -> void:
+	if host:
+		Net.broadcast("wave", [index, early_bonus])
+		return  # хост применит событие вместе со всеми (net_apply)
+	_wave_started_fx(index, early_bonus)
+
+
+func _wave_started_fx(index: int, early_bonus: int) -> void:
 	var expired: Array = craters.filter(func(c: Array) -> bool: return index >= int(c[2]))
 	for c in expired:
 		craters.erase(c)
 	if early_bonus > 0:
 		add_money(early_bonus, base_pos + Vector2(0, -60))
-		hud.toast("Досрочный вызов! +%d монет" % early_bonus, Pal.GOLD)
+		hud.toast("Досрочный вызов! +%d серебра" % early_bonus, Pal.SILVER)
 	Audio.play("wave", 0.0)
 	var has_boss: bool = false
-	for g in map_info["waves"][index]:
+	for g in waves.wave_def(index):
 		if Data.ENEMIES[g[0]].get("boss", false):
 			has_boss = true
 	if has_boss:
@@ -144,25 +200,37 @@ func _on_wave_started(index: int, early_bonus: int) -> void:
 		Audio.play("boss", 0.0)
 		camera.add_trauma(0.5)
 	else:
-		hud.banner("Волна %d" % (index + 1), "из %d" % waves.total(), Pal.GOLD)
+		hud.banner("Волна %d" % (index + 1), "нескончаемый режим" if waves.endless else "из %d" % waves.total(), Pal.GOLD)
 	hud.refresh()
-	Net.send_progress(index + 1, lives, waves.total())
+	Net.send_progress(index + 1, lives, 0 if waves.endless else waves.total())
 
 
 func _on_wave_cleared(index: int) -> void:
+	if host and not _rewarded.has(index):
+		_m_cleared_sent(index)
+		return
 	if not _rewarded.has(index):
 		_rewarded[index] = true
 		var r: int = wave_reward(index)
 		add_money(r, base_pos + Vector2(0, -60))
-		hud.toast("Волна %d пройдена! +%d монет" % [index + 1, r], Pal.GREEN)
+		hud.toast("Волна %d пройдена! +%d серебра" % [index + 1, r], Pal.GREEN)
 	hud.refresh()
 
 
-func _spawn(enemy_id: String, lane: float, wave: int) -> void:
+func _spawn(enemy_id: String, lane: float, wave: int, nid: int = 0, hp_k: float = -1.0) -> void:
 	var e: Enemy = Enemy.new()
 	world.add_child(e)
-	e.setup(enemy_id, curve, lane)
+	var k: float = hp_k if hp_k > 0.0 else float(mode_info["hp"]) * waves.hp_mult(wave)
+	e.setup(enemy_id, curve, lane, k)
 	e.wave = wave
+	if host:
+		_next_nid += 1
+		nid = _next_nid
+		Net.broadcast("spawn_remote", [nid, enemy_id, lane, wave, k])
+	if coop:
+		e.net_id = nid
+		e.puppet = remote
+		_by_nid[nid] = e
 	e.died.connect(_on_enemy_died)
 	e.reached.connect(_on_enemy_reached)
 	e.hurt.connect(_on_enemy_hurt)
@@ -180,7 +248,10 @@ func _on_enemy_hurt(e: Enemy, amount: float) -> void:
 
 func _on_enemy_died(e: Enemy) -> void:
 	enemies.erase(e)
-	var reward: int = int(e.info["reward"])
+	_by_nid.erase(e.net_id)
+	if host:
+		Net.broadcast("kill", [e.net_id])
+	var reward: int = money_scaled(int(e.info["reward"]))
 	Game.add_kill(e.id)
 	kills_this_match += 1
 	var goo: Color = e.info["goo"]
@@ -199,7 +270,7 @@ func _on_enemy_died(e: Enemy) -> void:
 	if e.boss:
 		camera.add_trauma(0.6)
 		Audio.play("die_big", 0.0)
-		hud.banner("Босс повержен!", "+%d монет" % reward, Pal.GREEN)
+		hud.banner("Босс повержен!", "+%d серебра" % reward, Pal.GREEN)
 	else:
 		Audio.play("die")
 	add_money(reward, e.aim_point())
@@ -210,8 +281,14 @@ func _on_enemy_died(e: Enemy) -> void:
 
 func _on_enemy_reached(e: Enemy) -> void:
 	enemies.erase(e)
+	_by_nid.erase(e.net_id)
 	var dmg: int = int(e.info["damage"])
-	lives = maxi(lives - dmg, 0)
+	if remote and _net_lives >= 0:
+		lives = _net_lives
+	else:
+		lives = maxi(lives - dmg, 0)
+	if host:
+		Net.broadcast("reach", [e.net_id, lives])
 	add_fx(FxRing.make(base_pos + Vector2(0, -20), 18.0, Pal.RED, 0.35))
 	add_fx(Debris.burst(base_pos + Vector2(0, -6), 10, [Color("646878"), Color("9a9eae"), Pal.RED], 50.0, 60.0, 0.8, 18.0))
 	add_fx(FloatText.make(base_pos + Vector2(0, -50), "-%d" % dmg, Pal.RED, 0.9, 16.0))
@@ -222,7 +299,7 @@ func _on_enemy_reached(e: Enemy) -> void:
 	base_sprite.scale = Vector2(0.56, 0.45)
 	tw.tween_property(base_sprite, "scale", Vector2(0.5, 0.5), 0.3).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
 	hud.refresh()
-	Net.send_progress(waves.current + 1, lives, waves.total())
+	Net.send_progress(waves.current + 1, lives, 0 if waves.endless else waves.total())
 	if lives <= 0:
 		_finish(false)
 	else:
@@ -234,7 +311,7 @@ func _on_enemy_reached(e: Enemy) -> void:
 func add_money(amount: int, at: Vector2 = Vector2(-1, -1)) -> void:
 	money += amount
 	if at.x >= 0.0:
-		add_fx(FloatText.make(at + Vector2(0, -6), "+%d" % amount, Pal.GOLD, 0.8, 16.0))
+		add_fx(FloatText.make(at + Vector2(0, -6), "+%d" % amount, Pal.SILVER, 0.8, 16.0))
 	hud.money_bump()
 
 
@@ -395,14 +472,14 @@ func beam_charge_held() -> bool:
 func begin_bomb(t: Tower = null) -> void:
 	if t == null:
 		for tw in towers:
-			if tw.bomb_ready():
+			if tw.bomb_ready() and is_mine(tw):
 				t = tw
 				break
 		if t == null:
 			for tw in towers:
-				if tw.kind == "bomb":
+				if tw.kind == "bomb" and is_mine(tw):
 					t = tw
-	if t == null or t.kind != "bomb":
+	if t == null or t.kind != "bomb" or not is_mine(t):
 		return
 	if not t.bomb_ready():
 		Audio.play("deny", 0.0)
@@ -414,6 +491,13 @@ func begin_bomb(t: Tower = null) -> void:
 func drop_bomb(t: Tower, at: Vector2) -> void:
 	if not is_instance_valid(t) or not t.bomb_ready():
 		return
+	if coop:
+		Net.req("bomb", [t.net_id, at])
+		return
+	_bomb(t, at)
+
+
+func _bomb(t: Tower, at: Vector2) -> void:
 	t.launch_bomb(at)
 	var s: Dictionary = t.stats()
 	var b: Bomb = Bomb.new()
@@ -429,7 +513,7 @@ func drop_bomb(t: Tower, at: Vector2) -> void:
 func bomb_explode(at: Vector2, damage: float, radius: float, source: Tower) -> void:
 	for e in enemies_near(at, radius, true, true):
 		if e.take_damage(damage) and is_instance_valid(source):
-			source.kills += 1
+			source.kills += 1  # у игроков (не хоста) урон пустой — его считает хост
 	add_fx(FxRing.make(at, radius, Color(1.0, 0.6, 0.3), 0.45, false))
 	add_fx(FxRing.make(at + Vector2(0, -6), 24.0, Pal.FIRE, 0.3))
 	add_fx(Debris.burst(at, 40, [Color("8a6440"), Color("6a4a30"), Pal.FIRE, Pal.ORANGE], 110.0, 120.0, 1.1, 2.0))
@@ -441,23 +525,44 @@ func bomb_explode(at: Vector2, damage: float, radius: float, source: Tower) -> v
 	craters.append([at, 20.0, waves.current + 2])
 
 
+## Сколько таких башен у этого игрока (в общем бою лимит у каждого свой).
 func count_towers(id: String) -> int:
 	var n: int = 0
 	for t in towers:
-		if t.id == id:
+		if t.id == id and is_mine(t):
 			n += 1
 	return n
 
 
 # ---------- постройка ----------
 
-func build_tower(id: String, p: Vector2) -> void:
+## Поставить башню: одному — сразу, в общем бою — запросом хосту.
+func place_tower(id: String, p: Vector2) -> void:
+	if coop:
+		Net.req("build", [id, p])
+		money -= int(Data.tower_level(id, 0)["cost"])  # списываем сразу; если хост откажет — вернём
+		hud.refresh()
+		return
+	build_tower(id, p)
+
+
+## Своя ли башня (в общем бою чужие нельзя улучшать, продавать, переключать).
+func is_mine(t: Tower) -> bool:
+	return not coop or t.owner_peer == Net.my_id()
+
+
+func build_tower(id: String, p: Vector2, owner: int = 0, tid: int = 0, pay: bool = true) -> void:
 	var t: Tower = Tower.new()
 	t.position = p
+	t.owner_peer = owner if coop else 0
+	t.net_id = tid
 	world.add_child(t)
 	t.setup(id, self)
 	towers.append(t)
-	money -= int(Data.tower_level(id, 0)["cost"])
+	if tid > 0:
+		_towers_by_id[tid] = t
+	if pay:
+		money -= int(Data.tower_level(id, 0)["cost"])
 	add_fx(Debris.burst(p, 12, [Color("c09058"), Color("9a6e42"), Pal.SMOKE], 40.0, 30.0, 0.6, 0.0))
 	add_fx(FxRing.make(p, 14.0, Color("e8dcc0"), 0.25, false))
 	camera.add_trauma(0.1)
@@ -467,10 +572,22 @@ func build_tower(id: String, p: Vector2) -> void:
 
 func upgrade_selected() -> void:
 	var t: Tower = build.selected
+	if is_instance_valid(t) and not is_mine(t):
+		Audio.play("deny", 0.0)
+		hud.toast("Это башня игрока %s" % Net.player_name(t.owner_peer), Pal.RED)
+		return
 	if not is_instance_valid(t) or not t.can_upgrade() or money < t.upgrade_cost():
 		Audio.play("deny", 0.0)
 		return
-	money -= t.upgrade_cost()
+	if coop:
+		Net.req("upgrade", [t.net_id])
+		return
+	_upgrade(t, true)
+
+
+func _upgrade(t: Tower, pay: bool) -> void:
+	if pay:
+		money -= t.upgrade_cost()
 	t.upgrade()
 	add_fx(Debris.burst(t.position + Vector2(0, -14), 14, [Pal.GOLD, Color.WHITE, Pal.FIRE], 35.0, 90.0, 0.8, 8.0))
 	add_fx(FxRing.make(t.position + Vector2(0, -10), 18.0, Pal.GOLD, 0.35, false))
@@ -483,11 +600,25 @@ func sell_selected() -> void:
 	var t: Tower = build.selected
 	if not is_instance_valid(t):
 		return
-	var v: int = t.sell_value()
+	if not is_mine(t):
+		Audio.play("deny", 0.0)
+		hud.toast("Это башня игрока %s" % Net.player_name(t.owner_peer), Pal.RED)
+		return
+	if coop:
+		Net.req("sell", [t.net_id])
+		return
+	_sell(t, true)
+
+
+func _sell(t: Tower, pay: bool) -> void:
+	var v: int = t.sell_value() if pay else 0
+	_towers_by_id.erase(t.net_id)
+	if build.selected == t:
+		build.select(null)
 	towers.erase(t)
-	build.select(null)
 	add_fx(Debris.burst(t.position, 14, [Color("646878"), Color("b25e28"), Pal.SMOKE], 45.0, 50.0, 0.7, 4.0))
-	add_money(v, t.position + Vector2(0, -20))
+	if v > 0:
+		add_money(v, t.position + Vector2(0, -20))
 	t.queue_free()
 	Audio.play("sell", 0.0)
 	hud.refresh()
@@ -495,9 +626,178 @@ func sell_selected() -> void:
 
 func cycle_selected_mode() -> void:
 	var t: Tower = build.selected
-	if is_instance_valid(t):
-		t.cycle_mode()
-		hud.show_tower(t)
+	if not is_instance_valid(t):
+		return
+	if not is_mine(t):
+		Audio.play("deny", 0.0)
+		return
+	if coop:
+		Net.req("mode", [t.net_id, (t.target_mode + 1) % Data.TARGET_MODES.size()])
+		return
+	t.cycle_mode()
+	hud.show_tower(t)
+
+
+# ---------- общий бой: события по сети ----------
+
+func _m_cleared_sent(index: int) -> void:
+	Net.broadcast("cleared", [index])
+
+
+## Хост: запрос игрока. Проверяем и рассылаем всем.
+func host_request(sender: int, action: String, args: Array) -> void:
+	if not host or game_over:
+		return
+	match action:
+		"build":
+			var id: String = str(args[0])
+			var p: Vector2 = args[1]
+			if not Data.TOWERS.has(id) or build.can_place(p, id, false) != "" or not _under_limit(id, sender):
+				Net.broadcast("build_denied", [sender, id])
+				return
+			_next_tid += 1
+			Net.broadcast("tower", [_next_tid, sender, id, p])
+		"upgrade", "sell", "bomb", "mode":
+			var t: Tower = _towers_by_id.get(int(args[0]), null)
+			if t == null or t.owner_peer != sender:
+				return
+			if action == "upgrade" and not t.can_upgrade():
+				return
+			if action == "bomb" and not t.bomb_ready():
+				return
+			Net.broadcast(action, args)
+		"wave":
+			if waves.can_call_next():
+				waves.call_next()
+
+
+func _under_limit(id: String, owner: int) -> bool:
+	var lim: int = int(Data.TOWERS[id].get("max", 0))
+	if lim <= 0:
+		return true
+	var n: int = 0
+	for t in towers:
+		if t.id == id and t.owner_peer == owner:
+			n += 1
+	return n < lim
+
+
+## Событие боя (у всех, включая хоста).
+func net_apply(action: String, args: Array) -> void:
+	match action:
+		"spawn_remote":
+			if remote:
+				_spawn(str(args[1]), float(args[2]), int(args[3]), int(args[0]), float(args[4]))
+		"kill":
+			if remote and _by_nid.has(int(args[0])):
+				_by_nid[int(args[0])].net_die()
+		"reach":
+			if remote:
+				_net_lives = int(args[1])
+				if _by_nid.has(int(args[0])):
+					_by_nid[int(args[0])].net_reach()
+				else:
+					lives = _net_lives
+					hud.refresh()
+		"wave":
+			waves.current = maxi(waves.current, int(args[0]))
+			_wave_started_fx(int(args[0]), int(args[1]))
+		"cleared":
+			if not _rewarded.has(int(args[0])):
+				_rewarded[int(args[0])] = true
+				var r: int = wave_reward(int(args[0]))
+				add_money(r, base_pos + Vector2(0, -60))
+				hud.toast("Волна %d пройдена! +%d серебра" % [int(args[0]) + 1, r], Pal.GREEN)
+				hud.refresh()
+		"finish":
+			if remote:
+				_finish(bool(args[0]))
+		"tower":
+			var owner: int = int(args[1])
+			build_tower(str(args[2]), args[3], owner, int(args[0]), false)
+		"build_denied":
+			if int(args[0]) == Net.my_id():
+				money += int(Data.tower_level(str(args[1]), 0)["cost"])
+				hud.toast("Здесь уже нельзя строить", Pal.RED)
+				hud.refresh()
+		"upgrade":
+			var t: Tower = _towers_by_id.get(int(args[0]), null)
+			if t != null and t.can_upgrade():
+				_upgrade(t, t.owner_peer == Net.my_id())
+		"sell":
+			var t: Tower = _towers_by_id.get(int(args[0]), null)
+			if t != null:
+				_sell(t, t.owner_peer == Net.my_id())
+		"mode":
+			var t: Tower = _towers_by_id.get(int(args[0]), null)
+			if t != null:
+				t.target_mode = int(args[1]) % Data.TARGET_MODES.size()
+				if build.selected == t:
+					hud.show_tower(t)
+		"bomb":
+			var t: Tower = _towers_by_id.get(int(args[0]), null)
+			if t != null:
+				_bomb(t, args[1])
+
+
+## Хост: положение зомби и состояние волн.
+func _send_sync() -> void:
+	var data: PackedFloat32Array = PackedFloat32Array()
+	for e in enemies:
+		if is_instance_valid(e) and e.is_alive():
+			data.append(float(e.net_id))
+			data.append(e.progress)
+			data.append(e.hp)
+	Net.send_sync([waves.current, waves.time_left, waves.spawning(), lives], data)
+
+
+func net_sync(state: Array, data: PackedFloat32Array) -> void:
+	if not remote:
+		return
+	waves.current = maxi(waves.current, int(state[0]))
+	waves.time_left = float(state[1])
+	waves.remote_spawning = bool(state[2])
+	if int(state[3]) != lives:
+		lives = int(state[3])
+		hud.refresh()
+	for i in range(0, data.size() - 2, 3):
+		var e: Enemy = _by_nid.get(int(data[i]), null)
+		if e != null and is_instance_valid(e):
+			e.net_sync(data[i + 1], data[i + 2])
+
+
+func net_ghost(peer: int, id: String, pos: Vector2, kind: int) -> void:
+	if kind == 0:
+		ghosts.erase(peer)
+	else:
+		ghosts[peer] = [id, pos, kind, Time.get_ticks_msec()]
+
+
+## «Призраки»: что собираются поставить другие игроки (полупрозрачная башня, радиус, имя).
+func _draw_ghosts() -> void:
+	var now: int = Time.get_ticks_msec()
+	for peer in ghosts.keys():
+		var g: Array = ghosts[peer]
+		if now - int(g[3]) > 800:
+			continue
+		var id: String = g[0]
+		var p: Vector2 = g[1]
+		var col: Color = Color(0.45, 0.85, 1.0)
+		if int(g[2]) == 2:
+			var r0: float = float(Data.tower_level(id, 0)["splash"])
+			_ghost_node.draw_set_transform(p, 0.0, Vector2(1.0, 0.45))
+			_ghost_node.draw_arc(Vector2.ZERO, r0, 0.0, TAU, 64, Color(col, 0.8), 1.0)
+			_ghost_node.draw_set_transform(Vector2.ZERO)
+		else:
+			var r: float = float(Data.tower_level(id, 0)["range"])
+			_ghost_node.draw_circle(p, r, Color(col, 0.05))
+			_ghost_node.draw_arc(p, r, 0.0, TAU, 64, Color(col, 0.5), 1.0)
+			var tex: Texture2D = Data.sprite(Data.TOWERS[id]["sprite"])
+			var w: float = tex.get_width() / float(Data.tower_levels(id))
+			var h: float = tex.get_height()
+			_ghost_node.draw_texture_rect_region(tex, Rect2(p.x - roundf(w / 2.0), p.y - h + 3.0, w, h), Rect2(0, 0, w, h), Color(0.7, 0.9, 1.0, 0.55))
+		var name: String = Net.player_name(peer)
+		_ghost_node.draw_string(Game.font, p + Vector2(-40, -44), name, HORIZONTAL_ALIGNMENT_CENTER, 80, 10, col)
 
 
 # ---------- ввод ----------
@@ -562,16 +862,20 @@ func leave() -> void:
 func _finish(won: bool) -> void:
 	if game_over:
 		return
+	if host:
+		Net.broadcast("finish", [won])
 	game_over = true
 	build.cancel()
 	build.select(null)
 	Engine.time_scale = 1.0
 	var stars: int = 0
-	var reward: int = 0
-	var coins: int = 0
+	var got: Array = [0, 0, false]  # монеты, кристаллы, первая победа
+	var note: String = ""
 	if won:
-		stars = 3 if lives == max_lives else (2 if lives >= max_lives / 2 else 1)
-		reward = Game.finish_map(map_id, stars)
+		stars = 3 if lives > Data.STARS_3_HP else (2 if lives > Data.STARS_2_HP else 1)
+		got = Game.finish_map(map_id, mode, stars)
+		if not bool(got[2]):
+			note = "Повторная победа: %d%% награды" % roundi(float(Data.REPEAT_SHARE.get(mode, 0.25)) * 100.0)
 		Audio.play("victory", 0.0)
 		_fireworks()
 	else:
@@ -584,8 +888,13 @@ func _finish(won: bool) -> void:
 			if is_instance_valid(e):
 				e.set_process(false)
 	await get_tree().create_timer(1.1).timeout
-	coins = Game.match_coins(won, stars, waves.current + 1)
-	hud.show_result(won, stars, reward, coins)
+	if mode == "endless":
+		var r: Array = Game.finish_endless(map_id, waves.cleared_count())
+		got = [r[0], 0]
+		note = "Пройдено волн: %d · рекорд: %d%s" % [waves.cleared_count(), r[1], " — новый!" if r[2] else ""]
+	elif not won:
+		got = [Game.match_coins(false, 0, waves.current + 1), 0]
+	hud.show_result(won, stars, int(got[0]), int(got[1]), note)
 
 
 func _fireworks() -> void:

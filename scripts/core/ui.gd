@@ -76,6 +76,45 @@ static func money_icon(kind: String, size: float = 12.0) -> TextureRect:
 	return icon(Data.ui_tex("icon_" + kind + ("_big" if size > 14.0 else "")), Vector2(size, size))
 
 
+## Кого бьёт башня: иконки «земля» (комок земли) и «воздух» (шарик); то, что откроется позже, — тусклое с «ур.N».
+static func targets_row(id: String, level: int = 0, with_title: bool = true) -> HBoxContainer:
+	var r: HBoxContainer = hbox(2)
+	r.mouse_filter = Control.MOUSE_FILTER_PASS
+	r.tooltip_text = "Цели: " + Data.targets_text(id, level)
+	if with_title:
+		r.add_child(label("Цели:", 10, Pal.TEXT_DIM))
+	var t: Dictionary = Data.TOWERS[id]
+	for kind in ["ground", "air"]:
+		var now: bool = Data.hits_ground(id, level) if kind == "ground" else Data.hits_air(id, level)
+		var from: int = int(t.get("ground_from" if kind == "ground" else "air_from", -1))
+		if not now and from < 0:
+			continue
+		var ic: TextureRect = pix(Data.ui_tex("icon_" + kind))
+		r.add_child(ic)
+		if not now:
+			ic.modulate = Color(1, 1, 1, 0.35)
+			r.add_child(label("ур.%d" % (from + 1), 10, Pal.TEXT_DIM))
+	return r
+
+
+## Полоски уровня: белая — прокачано, пустая — ещё нет.
+static func level_bars(level: int, total: int, seg: float = 12.0) -> HBoxContainer:
+	var r: HBoxContainer = hbox(2)
+	for i in range(total):
+		var outer: ColorRect = ColorRect.new()
+		outer.color = Pal.INK
+		outer.custom_minimum_size = Vector2(seg, 5)
+		outer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var inner: ColorRect = ColorRect.new()
+		inner.position = Vector2(1, 1)
+		inner.size = Vector2(seg - 2, 3)
+		inner.color = Color.WHITE if i <= level else Color(1, 1, 1, 0.12)
+		inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		outer.add_child(inner)
+		r.add_child(outer)
+	return r
+
+
 static func vbox(sep: int = 4) -> VBoxContainer:
 	var v: VBoxContainer = VBoxContainer.new()
 	v.add_theme_constant_override("separation", sep)
@@ -151,7 +190,14 @@ static func modal(parent: Control, title: String, min_size: Vector2, closable: C
 	parent.add_child(shade)
 	var center: CenterContainer = CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shade.add_child(center)
+	# клик мимо окна — закрыть (если окно можно закрыть)
+	if closable.is_valid():
+		shade.gui_input.connect(func(ev: InputEvent) -> void:
+			var mb: InputEventMouseButton = ev as InputEventMouseButton
+			if mb != null and mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT):
+				closable.call())
 	var p: PanelContainer = panel(min_size)
 	center.add_child(p)
 	var col: VBoxContainer = vbox(6)

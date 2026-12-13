@@ -58,8 +58,11 @@ func _build() -> void:
 	top.position = Vector2(4, 4)
 	var row: HBoxContainer = UI.hbox(4)
 	top.add_child(row)
-	row.add_child(UI.money_icon("coin"))
-	_money = UI.label("0", 10, Pal.GOLD)
+	var silver: TextureRect = UI.money_icon("silver")
+	silver.tooltip_text = "Серебро — постройка и улучшение башен в этом бою"
+	silver.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(silver)
+	_money = UI.label("0", 10, Pal.SILVER)
 	_money.custom_minimum_size = Vector2(30, 0)
 	row.add_child(_money)
 	row.add_child(UI.pix(Data.ui_tex("icon_heart")))
@@ -112,13 +115,13 @@ func _build() -> void:
 		var tex: Texture2D = Data.tower_icon(id) if id != "" else null
 		var b: Button = UI.slot(tex, func() -> void: pick_slot(i), 30.0)
 		col.add_child(b)
-		var cost: Label = UI.label(" ", 10, Pal.GOLD)
+		var cost: Label = UI.label(" ", 10, Pal.SILVER)
 		cost.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		col.add_child(cost)
 		if id != "":
 			var t: Dictionary = Data.TOWERS[id]
 			var lv: Dictionary = Data.tower_level(id, 0)
-			b.tooltip_text = "[%d] %s — %d монет\n%s · цели: %s\n%s" % [i + 1, t["name"], int(lv["cost"]),
+			b.tooltip_text = "[%d] %s — %d серебра\n%s · цели: %s\n%s" % [i + 1, t["name"], int(lv["cost"]),
 				Data.tier(id)["name"], Data.targets_text(id), t["desc"]]
 			cost.text = str(int(lv["cost"]))
 			# полоска цвета класса под иконкой
@@ -182,7 +185,11 @@ func refresh() -> void:
 	_money.text = str(m.money)
 	_lives.text = str(m.lives)
 	var w: WaveManager = m.waves
-	_wave.text = "Волна %d/%d" % [maxi(w.current + 1, 0), w.total()]
+	if w.endless:
+		_wave.text = "Волна %d · рекорд %d" % [maxi(w.current + 1, 0), int(Game.endless_best.get(m.map_id, 0))]
+	else:
+		_wave.text = "Волна %d/%d%s" % [maxi(w.current + 1, 0), w.total(), " · Hard" if m.mode == "hard" else ""]
+	_wave.add_theme_color_override("font_color", Pal.RED if m.mode == "hard" else (Pal.CYAN if w.endless else Pal.TEXT))
 	for i in range(_slot_buttons.size()):
 		var id: String = Game.hotbar[i]
 		if id == "":
@@ -190,7 +197,7 @@ func refresh() -> void:
 		var cost: int = int(Data.tower_level(id, 0)["cost"])
 		var can: bool = m.money >= cost
 		_slot_buttons[i].modulate = Color.WHITE if can else Color(0.6, 0.6, 0.6)
-		_slot_costs[i].add_theme_color_override("font_color", Pal.GOLD if can else Pal.TEXT_DIM)
+		_slot_costs[i].add_theme_color_override("font_color", Pal.SILVER if can else Pal.TEXT_DIM)
 	_refresh_start()
 	_refresh_preview()
 	if is_instance_valid(m.build.selected):
@@ -212,7 +219,7 @@ func _refresh_start() -> void:
 	else:
 		var sec: int = ceili(w.time_left)
 		_start.text = "Волна %d · %d:%02d" % [w.current + 2, sec / 60, sec % 60]
-		_start.tooltip_text = "Следующая волна начнётся сама по таймеру.\nНажмите [Space], чтобы вызвать сейчас: +%d монет" % w.early_bonus()
+		_start.tooltip_text = "Следующая волна начнётся сама по таймеру.\nНажмите [Space], чтобы вызвать сейчас: +%d серебра" % w.early_bonus()
 
 
 func _refresh_preview() -> void:
@@ -249,7 +256,7 @@ func _refresh_allies() -> void:
 		var p: Dictionary = Net.players[pid]
 		var pr: Array = p.get("prog", [])
 		var txt: String = "%s: %s" % [p.get("name", "?"), "в лобби" if p.get("scene", "lobby") == "lobby" else (
-			"волна %d/%d · %d жизней" % [pr[0], pr[2], pr[1]] if pr.size() == 3 else "в бою")]
+			("волна %d/%d · %d жизней" % [pr[0], pr[2], pr[1]] if int(pr[2]) > 0 else "волна %d · %d жизней" % [pr[0], pr[1]]) if pr.size() == 3 else "в бою")]
 		var dead: bool = pr.size() == 3 and int(pr[1]) <= 0
 		_allies.add_child(UI.label(txt + (" — Башня пала" if dead else ""), 10, Pal.RED if dead else Pal.CYAN))
 
@@ -308,19 +315,25 @@ func pick_slot(i: int) -> void:
 		return
 	if m.money < cost:
 		Audio.play("deny", 0.0)
-		toast("Не хватает монет: нужно %d" % cost, Pal.RED)
+		toast("Не хватает серебра: нужно %d" % cost, Pal.RED)
 		UI.bump(_slot_costs[i], 1.6)
 		return
 	m.build.begin(id)
 
 
 func cycle_speed() -> void:
+	if m.coop:
+		toast("В общем бою скорость обычная", Pal.TEXT_DIM)
+		return
 	var s: float = Engine.time_scale
 	Engine.time_scale = 2.0 if s < 1.5 else (3.0 if s < 2.5 else 1.0)
 	_update_toggles()
 
 
 func toggle_auto() -> void:
+	if m.remote:
+		toast("Волнами в общем бою управляет хост", Pal.TEXT_DIM)
+		return
 	Game.auto_waves = not Game.auto_waves
 	Game.save()
 	_update_toggles()
@@ -329,6 +342,8 @@ func toggle_auto() -> void:
 
 func _update_toggles() -> void:
 	_speed.text = "x%d" % int(Engine.time_scale)
+	_speed.disabled = m != null and m.coop
+	_auto.disabled = m != null and m.remote
 	_auto.text = "Auto"
 	_auto.theme_type_variation = &"GoButton" if Game.auto_waves else &""
 	_auto.modulate = Color.WHITE if Game.auto_waves else Color(0.8, 0.8, 0.8)
@@ -352,9 +367,13 @@ func show_tower(t: Tower) -> void:
 	var hc: VBoxContainer = UI.vbox(0)
 	hc.add_child(UI.label(t.info["name"], 15, Pal.GOLD))
 	var tr: Dictionary = Data.tier(t.id)
-	hc.add_child(UI.label("%s · ур. %d/%d" % [tr["name"], t.level + 1, Data.tower_levels(t.id)], 10, tr["color"]))
+	hc.add_child(UI.label(tr["name"], 10, tr["color"]))
 	head.add_child(hc)
 	col.add_child(head)
+	var lv: HBoxContainer = UI.level_bars(t.level, Data.tower_levels(t.id), roundf(112.0 / Data.tower_levels(t.id)) - 2.0)
+	lv.tooltip_text = "Уровень %d из %d" % [t.level + 1, Data.tower_levels(t.id)]
+	lv.mouse_filter = Control.MOUSE_FILTER_PASS
+	col.add_child(lv)
 	match t.kind:
 		"beam":
 			col.add_child(_stat("Урон/с", s["damage"], n.get("damage", null)))
@@ -381,10 +400,13 @@ func show_tower(t: Tower) -> void:
 					col.add_child(_stat("Лужа, ур/с", s.get("puddle", 0.0), n.get("puddle", null)))
 				if float(s.get("stun", 0.0)) > 0.0 or float(n.get("stun", 0.0)) > 0.0:
 					col.add_child(_stat("Оглушение", s.get("stun", 0.0), n.get("stun", null)))
-	var tl: Label = UI.label("Цели: %s" % Data.targets_text(t.id, t.level), 10, Pal.TEXT_DIM)
-	tl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	tl.custom_minimum_size = Vector2(126, 0)
-	col.add_child(tl)
+	col.add_child(UI.targets_row(t.id, t.level))
+	if not m.is_mine(t):
+		# чужая башня: только смотреть
+		col.add_child(UI.label("Башня игрока %s" % Net.player_name(t.owner_peer), 10, Pal.CYAN))
+		col.add_child(UI.label("Чужие башни нельзя улучшать", 10, Pal.TEXT_DIM))
+		_info.reset_size()
+		return
 	col.add_child(UI.label("Убито: %d" % t.kills, 10, Pal.TEXT_DIM))
 	if t.kind == "beam" or t.kind == "bomb":
 		_live = UI.label(_live_text(t), 10, Pal.FIRE)
@@ -402,6 +424,8 @@ func show_tower(t: Tower) -> void:
 	if t.can_upgrade():
 		var cost: int = t.upgrade_cost()
 		var up: Button = UI.go_button("Улучшить: %d [U]" % cost, func() -> void: m.upgrade_selected(), Vector2(0, 22))
+		up.icon = Data.ui_tex("icon_silver")
+		up.add_theme_constant_override("icon_max_width", 12)
 		up.disabled = m.money < cost
 		col.add_child(up)
 	else:
@@ -449,7 +473,7 @@ func _close_modal() -> void:
 func open_pause() -> void:
 	if m.game_over or _modal != null:
 		return
-	get_tree().paused = true
+	get_tree().paused = not m.coop  # в общем бою игра не останавливается
 	var parts: Array = UI.modal(_root, "Меню", Vector2(180, 0))
 	_modal = parts[0]
 	var body: VBoxContainer = parts[1]
@@ -464,7 +488,8 @@ func open_pause() -> void:
 	upd.call()
 	body.add_child(sfx)
 	body.add_child(mus)
-	body.add_child(UI.button("Заново", func() -> void: m.leave(); get_tree().reload_current_scene(), Vector2(0, 22)))
+	if not m.coop:
+		body.add_child(UI.button("Заново", func() -> void: m.leave(); get_tree().reload_current_scene(), Vector2(0, 22)))
 	body.add_child(UI.button("Выйти в лобби", func() -> void: m.leave(); Game.go_lobby(), Vector2(0, 22)))
 	body.add_child(UI.label("Esc — продолжить · F11 — полный экран", 10, Pal.TEXT_DIM))
 
@@ -489,10 +514,13 @@ func _input(event: InputEvent) -> void:
 		open_pause()
 
 
-func show_result(won: bool, stars: int, reward: int, coins: int = 0) -> void:
+func show_result(won: bool, stars: int, coins: int, crystals: int, note: String = "") -> void:
 	_close_modal()
 	_info.visible = false
-	var parts: Array = UI.modal(_root, "Победа!" if won else "Башня пала…", Vector2(190, 0))
+	var title: String = "Победа!" if won else "Башня пала…"
+	if m.mode == "hard" and won:
+		title = "Hard пройден!"
+	var parts: Array = UI.modal(_root, title, Vector2(200, 0))
 	_modal = parts[0]
 	var body: VBoxContainer = parts[1]
 	if won:
@@ -508,23 +536,35 @@ func show_result(won: bool, stars: int, reward: int, coins: int = 0) -> void:
 				tw.tween_interval(0.2 + si * 0.25)
 				tw.tween_property(star, "scale", Vector2.ONE, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 		body.add_child(srow)
-		var r: HBoxContainer = UI.hbox(4)
-		r.alignment = BoxContainer.ALIGNMENT_CENTER
-		r.add_child(UI.label("+%d" % reward, 15, Pal.CYAN))
-		r.add_child(UI.money_icon("crystal"))
-		body.add_child(r)
-	else:
+	elif note == "":
 		var s: Label = UI.label("Дошли до волны %d из %d" % [m.waves.current + 1, m.waves.total()], 10)
 		s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		body.add_child(s)
-	var cr: HBoxContainer = UI.hbox(4)
-	cr.alignment = BoxContainer.ALIGNMENT_CENTER
-	cr.add_child(UI.label("+%d" % coins, 15, Pal.GOLD))
-	cr.add_child(UI.money_icon("coin", 16.0))
-	cr.tooltip_text = "Монеты — покупка башен в Магазине"
-	body.add_child(cr)
+	if note != "":
+		# нескончаемый режим: сколько продержались и рекорд — крупно
+		for line in note.split(" · "):
+			var small: bool = line.begins_with("Повтор")
+			var nl: Label = UI.label(line, 10 if small else 15, Pal.TEXT_DIM if small else (Pal.GOLD if line.begins_with("рекорд") else Pal.TEXT))
+			nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			body.add_child(nl)
+	# награда: золотые монеты (обычный, нескончаемый, поражение) или голубые кристаллы (Hard)
+	if crystals > 0:
+		var r: HBoxContainer = UI.hbox(4)
+		r.alignment = BoxContainer.ALIGNMENT_CENTER
+		r.add_child(UI.label("+%d" % crystals, 15, Pal.CYAN))
+		r.add_child(UI.money_icon("crystal", 16.0))
+		r.tooltip_text = "Кристаллы — за победы в Hard"
+		body.add_child(r)
+	if coins > 0 or crystals == 0:
+		var cr: HBoxContainer = UI.hbox(4)
+		cr.alignment = BoxContainer.ALIGNMENT_CENTER
+		cr.add_child(UI.label("+%d" % coins, 15, Pal.GOLD))
+		cr.add_child(UI.money_icon("coin", 16.0))
+		cr.tooltip_text = "Монеты — покупка башен в Магазине"
+		body.add_child(cr)
 	var k: Label = UI.label("Убито зомби: %d" % m.kills_this_match, 10, Pal.TEXT_DIM)
 	k.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	body.add_child(k)
-	body.add_child(UI.go_button("Ещё раз", func() -> void: m.leave(); get_tree().reload_current_scene(), Vector2(0, 24)))
+	if not m.coop:
+		body.add_child(UI.go_button("Ещё раз", func() -> void: m.leave(); get_tree().reload_current_scene(), Vector2(0, 24)))
 	body.add_child(UI.button("В лобби", func() -> void: m.leave(); Game.go_lobby(), Vector2(0, 22)))

@@ -14,6 +14,8 @@ var bomb_tower: Tower
 var selected: Tower
 var _hovered: Tower
 var _last_hint: String = "~"
+var _ghost_t: float = 0.0
+var _ghost_sent: bool = false
 
 
 func _ready() -> void:
@@ -22,7 +24,7 @@ func _ready() -> void:
 
 # ---------- проверка места ----------
 
-func can_place(p: Vector2, id: String) -> String:
+func can_place(p: Vector2, id: String, check_money: bool = true) -> String:
 	var m: Node = match_ref
 	if p.x < 10 or p.x > 630 or p.y < 34 or p.y > 354:
 		return "Слишком близко к краю"
@@ -48,8 +50,8 @@ func can_place(p: Vector2, id: String) -> String:
 	var lim: int = int(Data.TOWERS[id].get("max", 0))
 	if lim > 0 and m.count_towers(id) >= lim:
 		return "Не больше %d за бой" % lim
-	if m.money < int(Data.tower_level(id, 0)["cost"]):
-		return "Не хватает монет"
+	if check_money and m.money < int(Data.tower_level(id, 0)["cost"]):
+		return "Не хватает серебра"
 	return ""
 
 
@@ -81,7 +83,7 @@ func try_place(p: Vector2) -> bool:
 		Audio.play("deny", 0.0)
 		return false
 	var id: String = placing
-	match_ref.build_tower(id, p)
+	match_ref.place_tower(id, p)
 	if not Input.is_physical_key_pressed(KEY_SHIFT) or match_ref.money < int(Data.tower_level(id, 0)["cost"]):
 		cancel()
 	return true
@@ -116,6 +118,14 @@ func _process(_delta: float) -> void:
 			h.hovered = true
 	if placing != "" or bomb_tower != null:
 		queue_redraw()
+	# общий бой: остальные видят, что и где собираемся поставить
+	if match_ref != null and match_ref.coop:
+		_ghost_t -= _delta
+		var active: bool = placing != "" or bomb_tower != null
+		if _ghost_t <= 0.0 and (active or _ghost_sent):
+			_ghost_t = 0.1
+			_ghost_sent = active
+			Net.send_ghost(placing if placing != "" else "bombard", p, 0 if not active else (1 if placing != "" else 2))
 
 
 func _emit_hint(text: String, ok: bool) -> void:

@@ -214,7 +214,7 @@ def build():
             sy = int(wy / k * S - OY)
             ok = 0 <= sy < walk.shape[0] and 0 <= sx < walk.shape[1] and walk[sy, sx]
             # фонтан целиком непроходим: чаша и колонна со шпилем (иначе игрок «встаёт» на него)
-            if ((wx - 508.0) / 54.0) ** 2 + ((wy - 423.0) / 35.0) ** 2 < 1.0 or (476 <= wx <= 540 and 360 <= wy <= 423):
+            if ((wx - 508.0) / 50.0) ** 2 + ((wy - 425.0) / 30.0) ** 2 < 1.0 or (494 <= wx <= 522 and 366 <= wy <= 425):
                 ok = False
             row += '0' if ok else '1'
         rows.append(row)

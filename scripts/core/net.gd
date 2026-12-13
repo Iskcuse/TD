@@ -24,6 +24,9 @@ var hosting: bool = false
 var scene: String = "lobby"
 ## Карта, которую выбрал хост для общего боя.
 var mp_map: String = "beginning"
+## Общий бой: матч на этом ПК (получает события) и события, пришедшие до его загрузки.
+var match_node: Node = null
+var _pending: Array = []
 
 var _listen: PacketPeerUDP = PacketPeerUDP.new()
 var _beacon: PacketPeerUDP = PacketPeerUDP.new()
@@ -124,6 +127,8 @@ func _on_failed() -> void:
 func _on_server_gone() -> void:
 	leave(false)
 	_set_status("Хост закрыл лобби")
+	if Game.mp_match and match_node != null:
+		Game.go_lobby()
 
 
 func _on_peer_connected(id: int) -> void:
@@ -235,11 +240,100 @@ func _start(map_id: String) -> void:
 
 
 func _begin(map_id: String) -> void:
-	if not Game.start_map(map_id):
+	_pending.clear()
+	match_node = null
+	if not Game.start_map(map_id, "normal", true):
 		# без надетых башен — ставим стартовые, чтобы не выпасть из общего боя
 		for id in Data.START_TOWERS:
 			Game.equip_toggle(id)
-		Game.start_map(map_id)
+		Game.start_map(map_id, "normal", true)
+
+
+# ---------- общий бой на одном поле ----------
+# Хост ведёт бой целиком: волны, зомби, урон, жизни. Остальные получают события (_m) и положение зомби (_s).
+# Действия игроков (постройка, улучшение, продажа, режим цели, бомба, вызов волны) идут запросом хосту (_r):
+# хост проверяет (чужие башни трогать нельзя) и рассылает всем. «Призраки» постройки (_g) видны всем.
+
+func coop() -> bool:
+	return online() and Game.mp_match
+
+
+func my_id() -> int:
+	return multiplayer.get_unique_id() if online() else 0
+
+
+func player_name(peer: int) -> String:
+	if peer == my_id():
+		return Game.player_name
+	return str(players.get(peer, {}).get("name", "Игрок"))
+
+
+func register_match(n: Node) -> void:
+	match_node = n
+	for item in _pending:
+		n.callv(item[0], item[1])
+	_pending.clear()
+
+
+func unregister_match(n: Node) -> void:
+	if match_node == n:
+		match_node = null
+
+
+func _to_match(method: String, args: Array) -> void:
+	if match_node != null and is_instance_valid(match_node):
+		match_node.callv(method, args)
+	else:
+		_pending.append([method, args])
+
+
+## Хост: событие всем (и себе).
+func broadcast(action: String, args: Array) -> void:
+	if is_host():
+		_m.rpc(action, args)
+	_to_match("net_apply", [action, args])
+
+
+@rpc("authority", "call_remote", "reliable")
+func _m(action: String, args: Array) -> void:
+	_to_match("net_apply", [action, args])
+
+
+## Запрос действия у хоста.
+func req(action: String, args: Array) -> void:
+	if is_host():
+		_to_match("host_request", [my_id(), action, args])
+	else:
+		_r.rpc_id(1, action, args)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _r(action: String, args: Array) -> void:
+	if multiplayer.is_server():
+		_to_match("host_request", [multiplayer.get_remote_sender_id(), action, args])
+
+
+## Хост: положение и здоровье зомби, состояние волн — 10 раз в секунду.
+func send_sync(state: Array, data: PackedFloat32Array) -> void:
+	_s.rpc(state, data)
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func _s(state: Array, data: PackedFloat32Array) -> void:
+	if match_node != null and is_instance_valid(match_node):
+		match_node.net_sync(state, data)
+
+
+## «Призрак» постройки: kind 0 — нет, 1 — башня id, 2 — прицел бомбы.
+func send_ghost(id: String, pos: Vector2, kind: int) -> void:
+	if online():
+		_g.rpc(id, pos, kind)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _g(id: String, pos: Vector2, kind: int) -> void:
+	if match_node != null and is_instance_valid(match_node) and Data.TOWERS.has(id):
+		match_node.net_ghost(multiplayer.get_remote_sender_id(), id, pos, clampi(kind, 0, 2))
 
 
 ## Прогресс в бою (волна, жизни) — союзники видят его в углу экрана.

@@ -13,6 +13,11 @@ const GROUP_GAP: float = 1.5
 const WAVE_GAP: float = 20.0
 
 var waves: Array = []
+## Нескончаемый режим: после списка волны идут по кругу, всё больше и крепче.
+var endless: bool = false
+## Общий бой у игрока (не хоста): волнами управляет хост, сюда приходит только их состояние.
+var remote: bool = false
+var remote_spawning: bool = false
 var current: int = -1
 ## Сколько секунд до следующей волны (-1 — таймер не идёт).
 var time_left: float = -1.0
@@ -32,12 +37,35 @@ func total() -> int:
 	return waves.size()
 
 
+## Состав волны i: из списка карты, а в нескончаемом режиме дальше — по кругу с ростом числа зомби.
+func wave_def(i: int) -> Array:
+	if i < waves.size():
+		return waves[i]
+	var n: int = waves.size()
+	var cycle: int = (i - n) / n + 1
+	var base: Array = waves[i % n]
+	var out: Array = []
+	for g in base:
+		var k: float = 1.0 + Data.ENDLESS_COUNT_STEP * cycle
+		out.append([g[0], maxi(1, roundi(float(g[1]) * k)), maxf(0.25, float(g[2]) / (1.0 + 0.2 * cycle))])
+	return out
+
+
+## Множитель здоровья зомби волны i (только сверх списка в нескончаемом режиме).
+func hp_mult(i: int) -> float:
+	return 1.0 + Data.ENDLESS_HP_STEP * maxi(i - waves.size() + 1, 0) if endless else 1.0
+
+
+func cleared_count() -> int:
+	return _cleared.size()
+
+
 func spawning() -> bool:
-	return not _queue.is_empty()
+	return remote_spawning if remote else not _queue.is_empty()
 
 
 func has_next() -> bool:
-	return current + 1 < total()
+	return endless or current + 1 < total()
 
 
 func can_call_next() -> bool:
@@ -57,9 +85,9 @@ func early_bonus() -> int:
 func preview(index: int = -1) -> Dictionary:
 	var i: int = current + 1 if index < 0 else index
 	var out: Dictionary = {}
-	if i < 0 or i >= total():
+	if i < 0 or (i >= total() and not endless):
 		return out
-	for g in waves[i]:
+	for g in wave_def(i):
 		out[g[0]] = int(out.get(g[0], 0)) + int(g[1])
 	return out
 
@@ -73,7 +101,7 @@ func call_next(with_bonus: bool = true) -> int:
 	current += 1
 	_alive[current] = 0
 	var t: float = _clock
-	for group in waves[current]:
+	for group in wave_def(current):
 		for i in range(int(group[1])):
 			_queue.append([t, group[0], current])
 			t += float(group[2])
@@ -85,6 +113,8 @@ func call_next(with_bonus: bool = true) -> int:
 
 ## Матч сообщает, что зомби этой волны умер или дошёл до Башни.
 func enemy_gone(wave: int) -> void:
+	if remote:
+		return
 	_alive[wave] = maxi(int(_alive.get(wave, 0)) - 1, 0)
 	_check_cleared()
 
@@ -109,7 +139,7 @@ func _check_cleared() -> void:
 
 
 func _process(delta: float) -> void:
-	if _done:
+	if _done or remote:
 		return
 	_clock += delta
 	var spawned: int = 0

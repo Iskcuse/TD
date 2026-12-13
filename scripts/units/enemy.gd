@@ -19,6 +19,10 @@ var flying: bool = false
 var boss: bool = false
 var lane: float = 0.0
 var wave: int = 0
+## Общий бой: номер зомби в сети; puppet — копия у игрока (урон, смерть и выход к Башне решает хост).
+var net_id: int = 0
+var puppet: bool = false
+var _net_progress: float = -1.0
 
 var _curve: Curve2D
 var _length: float
@@ -38,10 +42,11 @@ var _slow_tint: Color = Color(0.6, 0.85, 1.0)
 var _stun_left: float = 0.0
 
 
-func setup(enemy_id: String, curve: Curve2D, lane_offset: float) -> void:
+## hp_mult — множитель здоровья (Hard, нескончаемый режим).
+func setup(enemy_id: String, curve: Curve2D, lane_offset: float, hp_mult: float = 1.0) -> void:
 	id = enemy_id
 	info = Data.ENEMIES[id]
-	hp = float(info["hp"])
+	hp = float(info["hp"]) * hp_mult
 	max_hp = hp
 	flying = bool(info["flying"])
 	boss = bool(info.get("boss", false))
@@ -139,6 +144,12 @@ func _process(delta: float) -> void:
 		_stun_left -= delta
 	var speed: float = cur_speed()
 	progress += speed * delta
+	if puppet:
+		# подтягиваемся к положению у хоста, к Башне сами не доходим
+		if _net_progress >= 0.0:
+			_net_progress += speed * delta
+			progress = lerpf(progress, _net_progress, minf(1.0, delta * 5.0)) if absf(progress - _net_progress) < 24.0 else _net_progress
+		progress = minf(progress, _length - 0.5)
 	if progress >= _length:
 		_alive = false
 		reached.emit(self)
@@ -157,13 +168,17 @@ func _process(delta: float) -> void:
 	if _flash > 0.0:
 		_flash = maxf(_flash - delta * 8.0, 0.0)
 		_mat.set_shader_parameter("flash", _flash)
-	# липкий/оглушённый — подкрашен
-	var tint: Color = Color.WHITE
+	# липкий — зеленеет (шейдер перекрашивает с сохранением светотени), оглушённый — желтеет
+	var slimed: float = 0.0
 	if _slow_left > 0.0 and _slow > 0.0:
-		tint = Color.WHITE.lerp(_slow_tint, 0.55)
-	if _stun_left > 0.0:
-		tint = tint.lerp(Color(1.0, 0.95, 0.6), 0.4)
-	_sprite.self_modulate = tint
+		slimed = clampf(0.45 + _slow * 1.6, 0.0, 0.85) * clampf(_slow_left / 0.3, 0.0, 1.0)
+	_mat.set_shader_parameter("tint", slimed)
+	_mat.set_shader_parameter("tint_color", _slow_tint)
+	if slimed > 0.0 and randf() < delta * 4.0:
+		# капли слизи
+		var drip: Vector2 = aim_point() + Vector2(randf_range(-4, 4), randf_range(-2, 4))
+		get_parent().add_child(Debris.burst(drip, 1, [_slow_tint, _slow_tint.darkened(0.3)], 4.0, 2.0, 0.5, 0.0, 30.0))
+	_sprite.self_modulate = Color(1.0, 0.95, 0.6) if _stun_left > 0.0 else Color.WHITE
 	if _show_bar > 0.0:
 		_show_bar -= delta
 	_bar.queue_redraw()
@@ -173,7 +188,8 @@ func _process(delta: float) -> void:
 func take_damage(amount: float, quiet: bool = false) -> bool:
 	if not _alive:
 		return false
-	hp -= amount
+	if not puppet:
+		hp -= amount
 	_show_bar = 2.5
 	if quiet:
 		_flash = maxf(_flash, 0.45)
@@ -186,12 +202,36 @@ func take_damage(amount: float, quiet: bool = false) -> bool:
 		_sprite.scale = Vector2(1.2, 0.8)
 		var tw: Tween = create_tween()
 		tw.tween_property(_sprite, "scale", Vector2.ONE, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	if hp <= 0.0:
+	if hp <= 0.0 and not puppet:
 		_alive = false
 		died.emit(self)
 		queue_free()
 		return true
 	return false
+
+
+## Общий бой: положение и здоровье от хоста.
+func net_sync(p: float, new_hp: float) -> void:
+	_net_progress = p
+	if new_hp < hp - 0.01:
+		_show_bar = 2.5
+	hp = new_hp
+
+
+func net_die() -> void:
+	if not _alive:
+		return
+	_alive = false
+	died.emit(self)
+	queue_free()
+
+
+func net_reach() -> void:
+	if not _alive:
+		return
+	_alive = false
+	reached.emit(self)
+	queue_free()
 
 
 func _draw() -> void:

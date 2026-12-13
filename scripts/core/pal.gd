@@ -11,3 +11,5 @@ const CYAN: Color = Color("6fe0f0")
 const ORANGE: Color = Color("f0a040")
 const SMOKE: Color = Color("d8d0c0")
 const FIRE: Color = Color("ffd070")
+## Серебро — валюта внутри боя (постройка и улучшение башен).
+const SILVER: Color = Color("c8d6ec")

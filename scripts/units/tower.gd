@@ -29,6 +29,9 @@ var _spark: Node2D
 var _cooldown: float = 0.0
 var _recoil: float = 0.0
 var kills: int = 0
+## Общий бой: чья башня (номер игрока в сети, 0 — одиночная игра) и её номер.
+var owner_peer: int = 0
+var net_id: int = 0
 var kind: String = "shot"
 # Лучемёт
 var charge: float = 1.0
@@ -172,7 +175,7 @@ func beam_reload_time() -> float:
 
 
 func _tick_beam(delta: float) -> void:
-	var held: bool = match_ref.beam_charge_held()
+	var held: bool = match_ref.beam_charge_held() and match_ref.is_mine(self)
 	if reloading:
 		_beam_target = null
 		charge = minf(charge + delta * (BEAM_CHARGE_BOOST if held else 1.0) / beam_reload_time(), 1.0)
@@ -189,6 +192,10 @@ func _tick_beam(delta: float) -> void:
 		t = match_ref.pick_target(global_position, float(s["range"]), true, true, Data.TARGET_MODES[target_mode])
 	_beam_target = t
 	if t == null:
+		# не атакует — сразу подзаряжается, даже если заряд не израсходован
+		if charge < 1.0:
+			charge = minf(charge + delta * (BEAM_CHARGE_BOOST if held else 1.0) / beam_reload_time(), 1.0)
+			queue_redraw()
 		_beam_node.queue_redraw()
 		return
 	_sprite.flip_h = t.global_position.x < global_position.x
@@ -217,11 +224,16 @@ func _tick_beam(delta: float) -> void:
 	queue_redraw()
 
 
+## Откуда идёт луч: центр башни (середина спрайта).
+func beam_origin() -> Vector2:
+	return _sprite.position + _sprite.offset + Vector2(0, -2)
+
+
 func _draw_beam() -> void:
 	var t: Enemy = _beam_target
 	if reloading or not is_instance_valid(t) or not t.is_alive():
 		return
-	var from: Vector2 = (muzzle_pos() - global_position).round()
+	var from: Vector2 = beam_origin().round()
 	var to: Vector2 = (t.aim_point() - global_position).round()
 	var foot: Vector2 = (t.global_position - global_position).round()
 	var time: float = Time.get_ticks_msec() / 1000.0
@@ -263,19 +275,16 @@ func _draw() -> void:
 		draw_arc(Vector2.ZERO, r, 0.0, TAU, 72, Color(1, 1, 1, 0.6 if selected else 0.3), 1.0)
 	if selected:
 		draw_arc(Vector2(0, 1), 14.0, 0.0, TAU, 32, Pal.GOLD, 1.0)
-	var n: int = level + 1
-	for i in range(n):
-		draw_rect(Rect2(-roundf(n * 5 / 2.0) + i * 5, 3, 5, 5), Pal.INK)
-		draw_rect(Rect2(-roundf(n * 5 / 2.0) + 1 + i * 5, 4, 3, 3), Pal.GOLD)
 	if kind == "beam":
 		# заряд: жёлтый — стреляет, голубой — перезарядка
-		draw_rect(Rect2(-9, 9, 18, 3), Pal.INK)
-		draw_rect(Rect2(-8, 10, roundf(16 * charge), 1), Pal.CYAN if reloading else Pal.FIRE)
+		if charge < 0.999:
+			draw_rect(Rect2(-9, 4, 18, 3), Pal.INK)
+			draw_rect(Rect2(-8, 5, roundf(16 * charge), 1), Pal.CYAN if reloading else Pal.FIRE)
 	elif kind == "bomb":
 		if bomb_left > 0.0:
 			var k: float = 1.0 - bomb_left / float(stats()["cooldown"])
-			draw_rect(Rect2(-9, 9, 18, 3), Pal.INK)
-			draw_rect(Rect2(-8, 10, roundf(16 * k), 1), Pal.ORANGE)
+			draw_rect(Rect2(-9, 4, 18, 3), Pal.INK)
+			draw_rect(Rect2(-8, 5, roundf(16 * k), 1), Pal.ORANGE)
 		else:
 			var blink: bool = fmod(Time.get_ticks_msec() / 1000.0, 1.0) < 0.6
 			if blink:

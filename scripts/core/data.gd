@@ -3,17 +3,17 @@ class_name Data
 ## Мир в пикселях экрана 640×360: скорости в пикс/с, дальности в пикселях.
 
 const ENEMIES: Dictionary = {
-	"green": {"name": "Basic Green", "hp": 4.0, "speed": 32.0, "reward": 3, "damage": 1, "flying": false,
+	"green": {"name": "Basic Green", "hp": 4.0, "speed": 32.0, "reward": 3, "damage": 5, "flying": false,
 		"sprite": "zombie_green", "goo": Color("6a9a3a"), "desc": "Обычный зелёный зомби."},
-	"fast": {"name": "Basic Fast Green", "hp": 3.0, "speed": 49.0, "reward": 3, "damage": 1, "flying": false,
+	"fast": {"name": "Basic Fast Green", "hp": 3.0, "speed": 49.0, "reward": 3, "damage": 5, "flying": false,
 		"sprite": "zombie_fast", "goo": Color("6a9a3a"), "desc": "Хилый, но бегает в 1,5 раза быстрее."},
-	"rock": {"name": "Basic Rock", "hp": 16.0, "speed": 18.0, "reward": 8, "damage": 2, "flying": false,
+	"rock": {"name": "Basic Rock", "hp": 16.0, "speed": 18.0, "reward": 8, "damage": 10, "flying": false,
 		"sprite": "zombie_rock", "goo": Color("878070"), "desc": "Каменная шкура: 16 HP, ходит вдвое медленнее."},
-	"golem": {"name": "Rock Golem", "hp": 95.0, "speed": 12.0, "reward": 40, "damage": 5, "flying": false,
+	"golem": {"name": "Rock Golem", "hp": 95.0, "speed": 12.0, "reward": 40, "damage": 25, "flying": false,
 		"sprite": "zombie_golem", "goo": Color("878070"), "boss": true, "desc": "Огромная ожившая скала. Босс."},
-	"green_fly": {"name": "Basic Flying Green", "hp": 4.0, "speed": 32.0, "reward": 4, "damage": 1, "flying": true,
+	"green_fly": {"name": "Basic Flying Green", "hp": 4.0, "speed": 32.0, "reward": 4, "damage": 5, "flying": true,
 		"sprite": "zombie_green_fly", "goo": Color("6a9a3a"), "desc": "Зелёный зомби на красном шарике. Летает."},
-	"rock_fly": {"name": "Basic Rock Flying", "hp": 16.0, "speed": 18.0, "reward": 10, "damage": 2, "flying": true,
+	"rock_fly": {"name": "Basic Rock Flying", "hp": 16.0, "speed": 18.0, "reward": 10, "damage": 10, "flying": true,
 		"sprite": "zombie_rock_fly", "goo": Color("878070"), "desc": "Каменный зомби на двух шариках. Летает."},
 }
 ## Кадров ходьбы в листе зомби (tools/zombies2.py).
@@ -44,7 +44,7 @@ const TOWERS: Dictionary = {
 			{"cost": 70, "damage": 2.0, "cooldown": 0.9, "range": 72.0, "splash": 0.0},
 			{"cost": 120, "damage": 3.0, "cooldown": 0.8, "range": 78.0, "splash": 13.0},
 		]},
-	"aa": {"name": "ПВО", "tier": "starter", "kind": "shot", "ground": false, "air": true, "sprite": "tower_aa", "shot": "shot_aa",
+	"aa": {"name": "Зенитница", "tier": "starter", "kind": "shot", "ground": false, "air": true, "sprite": "tower_aa", "shot": "shot_aa",
 		"price": 0, "shot_speed": 260.0, "lob": false, "sfx": "shot_aa", "desc": "Сбивает летающих зомби. По земле не стреляет.",
 		"muzzle": Vector2(12, -30),
 		"levels": [
@@ -73,7 +73,7 @@ const TOWERS: Dictionary = {
 			{"cost": 235, "damage": 47.0, "cooldown": 4.0, "range": 80.0, "splash": 0.0, "rear": 25.0, "rear_mult": 0.5, "puddle": 1.7, "puddle_time": 3.0, "stun": 1.0},
 		]},
 	"beamer": {"name": "Лучемёт", "tier": "advanced", "kind": "beam", "ground": true, "air": true, "max": 1,
-		"sprite": "tower_beamer", "shot": "", "price": 250, "shot_speed": 0.0, "lob": false, "sfx": "beam",
+		"sprite": "tower_beamer", "shot": "", "price": 250, "price_crystals": 50, "shot_speed": 0.0, "lob": false, "sfx": "beam",
 		"muzzle": Vector2(6, -25),
 		"desc": "Непрерывный луч света по земле и воздуху. Вокруг цели загорается лампа: остальные враги в круге получают 50% урона луча. Заряд тратится при стрельбе, потом перезарядка. Зажмите C или «Зарядка» — перезарядка вдвое быстрее. Только один.",
 		"levels": [
@@ -83,7 +83,7 @@ const TOWERS: Dictionary = {
 			{"cost": 500, "damage": 25.0, "cooldown": 0.1, "range": 140.0, "splash": 25.0, "fire_time": 7.0, "reload": 10.0},
 		]},
 	"bombard": {"name": "Бомбарда", "tier": "exclusive", "kind": "bomb", "ground": true, "air": true,
-		"sprite": "tower_bombard", "shot": "", "price": 400, "shot_speed": 0.0, "lob": false, "sfx": "bomb_fire",
+		"sprite": "tower_bombard", "shot": "", "price": 400, "price_crystals": 100, "shot_speed": 0.0, "lob": false, "sfx": "bomb_fire",
 		"muzzle": Vector2(10, -23),
 		"desc": "Не стреляет сама: выберите башню и нажмите «Бомба» или B, затем укажите место на карте. Бомба бьёт всех в радиусе (земля и воздух) и оставляет кратер на 2 волны, где нельзя строить. Перезарядка 45 с.",
 		"levels": [
@@ -101,7 +101,7 @@ const TARGET_NAMES: Dictionary = {"first": "Первый", "strong": "Сильн
 const MAPS: Dictionary = {
 	"beginning": {"name": "Beginning", "desc": "Зелёный холм. Первая встреча с зомби.",
 		"image": "res://assets/maps/beginning.png", "data": "res://assets/maps/beginning.json",
-		"money": 150, "lives": 20, "crystals": 30,
+		"money": 150, "lives": 100, "coins": 60, "crystals": 30,
 		## Группа: [зомби, сколько, интервал в секундах]
 		"waves": [
 			[["green", 6, 1.2]],
@@ -117,7 +117,7 @@ const MAPS: Dictionary = {
 		]},
 	"river": {"name": "River", "desc": "Петли дороги и мост через ручей.",
 		"image": "res://assets/maps/river.png", "data": "res://assets/maps/river.json",
-		"money": 150, "lives": 20, "crystals": 45,
+		"money": 150, "lives": 100, "coins": 90, "crystals": 45,
 		"waves": [
 			[["green", 8, 1.0]],
 			[["green", 8, 0.9], ["fast", 4, 0.7]],
@@ -132,9 +132,9 @@ const MAPS: Dictionary = {
 			[["golem", 2, 4.0], ["rock", 8, 0.8], ["green_fly", 8, 0.6]],
 			[["golem", 3, 3.0], ["rock_fly", 6, 1.0], ["rock", 10, 0.7], ["fast", 10, 0.4]],
 		]},
-	"meadow": {"name": "Meadow", "desc": "Самая длинная змейка дороги. Големы идут толпой.",
+	"meadow": {"name": "Meadow", "desc": "Самая длинная змейка. Големы идут толпой.",
 		"image": "res://assets/maps/meadow.png", "data": "res://assets/maps/meadow.json",
-		"money": 150, "lives": 20, "crystals": 60,
+		"money": 150, "lives": 100, "coins": 120, "crystals": 60,
 		"waves": [
 			[["green", 10, 0.9]],
 			[["green", 8, 0.8], ["fast", 6, 0.6]],
@@ -153,6 +153,23 @@ const MAPS: Dictionary = {
 		]},
 }
 const MAP_ORDER: Array = ["beginning", "river", "meadow"]
+
+## Звёзды за победу по оставшимся HP Башни (из 100): больше 84 — три, больше 49 — две, иначе одна.
+const STARS_3_HP: int = 84
+const STARS_2_HP: int = 49
+## Повторная победа: доля награды (обычный режим / Hard).
+const REPEAT_SHARE: Dictionary = {"normal": 0.25, "hard": 0.3}
+
+## Режимы боя. hp — множитель здоровья зомби, money — множитель монет в бою (старт, награды за зомби и волны).
+## Hard и нескончаемый открываются после победы на карте в обычном режиме.
+const MODES: Dictionary = {
+	"normal": {"name": "Обычный", "hp": 1.0, "money": 1.0},
+	"hard": {"name": "Hard", "hp": 1.6, "money": 0.8},
+	"endless": {"name": "Нескончаемый", "hp": 1.0, "money": 1.0},
+}
+## Нескончаемый режим: после волн карты они повторяются по кругу — зомби больше и крепче с каждой волной.
+const ENDLESS_HP_STEP: float = 0.12    # +12% здоровья за каждую волну сверх списка
+const ENDLESS_COUNT_STEP: float = 0.3  # +30% зомби за каждый новый круг
 
 ## Коды в магазине: код -> кристаллы (каждый один раз).
 const CODES: Dictionary = {"67": 67, "68": 68, "69": 69}

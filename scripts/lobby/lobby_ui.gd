@@ -240,7 +240,7 @@ func open_play() -> void:
 
 
 func open_story() -> void:
-	var body: VBoxContainer = _open("Сюжет", Vector2(600, 0))
+	var body: VBoxContainer = _open("Сюжет", Vector2(450, 0))
 	var row: HBoxContainer = UI.hbox(6)
 	body.add_child(row)
 	for i in range(Data.MAP_ORDER.size()):
@@ -261,48 +261,88 @@ func open_story() -> void:
 			row.add_child(card)
 			continue
 		col.add_child(UI.icon(load(mp["image"]), Vector2(132, 74)))
-		var stars: int = int(Game.map_stars.get(id, 0))
-		var star_row: HBoxContainer = UI.hbox(2)
-		for si in range(3):
-			star_row.add_child(UI.pix(Data.ui_tex("icon_star" if si < stars else "icon_star_off")))
-		star_row.add_child(UI.label(" Награда:", 10, Pal.TEXT_DIM))
-		star_row.add_child(UI.money_icon("crystal"))
-		star_row.add_child(UI.label(str(mp["crystals"]), 10, Pal.CYAN))
-		col.add_child(star_row)
+		# обычный режим: звёзды и золотые монеты за победу
+		col.add_child(_mode_row("", Game.stars_of(id), "coin", int(mp["coins"]), Pal.GOLD))
+		# Hard: звёзды и голубые кристаллы за победу
+		col.add_child(_mode_row("Hard", Game.stars_of(id, "hard"), "crystal", int(mp["crystals"]), Pal.CYAN))
 		var d: Label = UI.label(mp["desc"], 10, Pal.TEXT_DIM)
 		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		d.custom_minimum_size = Vector2(130, 0)
+		d.custom_minimum_size = Vector2(130, 26)  # ровно две строки — кнопки у всех карточек на одной высоте
+		d.max_lines_visible = 2
 		col.add_child(d)
-		col.add_child(UI.go_button("Играть", func() -> void:
-			if not Game.start_map(id):
-				toast("Наденьте хотя бы одну башню в инвентаре!"), Vector2(0, 24)))
+		col.add_child(UI.go_button("Играть", func() -> void: _play(id, "normal"), Vector2(0, 22)))
+		var passed: bool = Game.stars_of(id) > 0
+		var modes: HBoxContainer = UI.hbox(3)
+		var hard: Button = UI.button("Hard", func() -> void: _play(id, "hard"), Vector2(56, 20))
+		hard.add_theme_color_override("font_color", Pal.RED)
+		hard.tooltip_text = "Зомби крепче (×%s HP), монет в бою меньше. Награда — кристаллы." % str(Data.MODES["hard"]["hp"]) \
+			if passed else "Откроется после победы на этой карте"
+		hard.disabled = not passed
+		hard.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		modes.add_child(hard)
+		var best: int = int(Game.endless_best.get(id, 0))
+		var endless: Button = UI.button("Без конца", func() -> void: _play(id, "endless"), Vector2(70, 20))
+		endless.add_theme_color_override("font_color", Pal.CYAN)
+		endless.tooltip_text = ("Волны идут, пока Башня не падёт. 4 монеты за волну.\nРекорд: %d волн" % best) \
+			if passed else "Откроется после победы на этой карте"
+		endless.disabled = not passed
+		endless.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		modes.add_child(endless)
+		col.add_child(modes)
+		if best > 0:
+			col.add_child(UI.label("Рекорд без конца: %d" % best, 10, Pal.TEXT_DIM))
 		row.add_child(card)
-	var soon: PanelContainer = UI.card(Vector2(110, 0))
-	var sc: VBoxContainer = UI.vbox(3)
-	soon.add_child(sc)
-	sc.add_child(UI.label("%d. ???" % (Data.MAP_ORDER.size() + 1), 15, Pal.TEXT_DIM))
-	var lock_box: CenterContainer = CenterContainer.new()
-	lock_box.custom_minimum_size = Vector2(102, 74)
-	lock_box.add_child(UI.pix(Data.ui_tex("icon_lock"), 2))
-	sc.add_child(lock_box)
-	sc.add_child(UI.label("Скоро", 10, Pal.TEXT_DIM))
-	row.add_child(soon)
+
+
+## Баланс в окне: монеты и кристаллы.
+func _balance_row() -> HBoxContainer:
+	var bal: HBoxContainer = UI.hbox(4)
+	bal.add_child(UI.label("У вас:", 10, Pal.TEXT_DIM))
+	bal.add_child(UI.money_icon("coin"))
+	bal.add_child(UI.label(str(Game.coins), 10, Pal.GOLD))
+	bal.tooltip_text = "Монеты — покупка башен · Кристаллы — за победы в Hard"
+	bal.mouse_filter = Control.MOUSE_FILTER_PASS
+	var sp: Control = Control.new()
+	sp.custom_minimum_size = Vector2(6, 0)
+	bal.add_child(sp)
+	bal.add_child(UI.money_icon("crystal"))
+	bal.add_child(UI.label(str(Game.crystals), 10, Pal.CYAN))
+	return bal
+
+
+func _play(id: String, mode: String) -> void:
+	if not Game.start_map(id, mode):
+		toast("Наденьте хотя бы одну башню в инвентаре!", Pal.RED)
+
+
+## Строка режима на карточке карты: [Hard] ★★☆  (иконка) награда.
+func _mode_row(tag: String, stars: int, money: String, amount: int, color: Color) -> HBoxContainer:
+	var r: HBoxContainer = UI.hbox(2)
+	if tag != "":
+		var t: Label = UI.label(tag, 10, Pal.RED)
+		t.custom_minimum_size = Vector2(24, 0)
+		r.add_child(t)
+	for si in range(3):
+		r.add_child(UI.pix(Data.ui_tex("icon_star" if si < stars else "icon_star_off")))
+	var sp: Control = Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r.add_child(sp)
+	r.add_child(UI.money_icon(money))
+	r.add_child(UI.label(str(amount), 10, color))
+	r.tooltip_text = ("Hard: " if tag != "" else "") + ("кристаллы" if money == "crystal" else "монеты") + " за победу (полностью — за 3 звезды)"
+	return r
 
 
 func open_shop() -> void:
 	var body: VBoxContainer = _open("Магазин", Vector2(380, 0))
 	var tabs: HBoxContainer = UI.hbox(4)
 	body.add_child(tabs)
-	var bal: HBoxContainer = UI.hbox(4)
-	bal.add_child(UI.label("Ваши монеты:", 10, Pal.TEXT_DIM))
-	bal.add_child(UI.money_icon("coin"))
-	bal.add_child(UI.label(str(Game.coins), 10, Pal.GOLD))
-	body.add_child(bal)
+	body.add_child(_balance_row())
 	var content: VBoxContainer = UI.vbox(4)
 	content.custom_minimum_size = Vector2(0, 110)
 	var show_towers: Callable = func() -> void:
 		UI.clear(content)
-		content.add_child(_tier_sections(Data.TOWER_ORDER, func(id: String) -> Control: return _shop_card(id), 4, 232))
+		content.add_child(_tier_sections(Data.TOWER_ORDER, func(id: String) -> Control: return _shop_card(id), 4, 232, true))
 	var show_skills: Callable = func() -> void:
 		UI.clear(content)
 		var c: CenterContainer = CenterContainer.new()
@@ -343,6 +383,7 @@ func open_shop() -> void:
 
 func open_inventory() -> void:
 	var body: VBoxContainer = _open("Инвентарь", Vector2(300, 0))
+	body.add_child(_balance_row())
 	body.add_child(UI.label("Надетые башни (нажмите, чтобы снять):", 10, Pal.TEXT_DIM))
 	var slots: HBoxContainer = UI.hbox(4)
 	body.add_child(slots)
@@ -388,11 +429,12 @@ func _inv_card(id: String) -> Control:
 
 
 ## Секции по классам башен (Starter, Advanced…): заголовок цвета класса с подсказкой и сетка карточек.
-func _tier_sections(ids: Array, make: Callable, columns: int, height: float) -> Control:
+## show_empty — показывать и пустые классы (в Магазине: «Скоро»).
+func _tier_sections(ids: Array, make: Callable, columns: int, height: float, show_empty: bool = false) -> Control:
 	var v: VBoxContainer = UI.vbox(4)
 	for tr in Data.TIERS:
 		var list: Array = ids.filter(func(id: String) -> bool: return Data.TOWERS[id].get("tier", "starter") == tr["id"])
-		if list.is_empty():
+		if list.is_empty() and not show_empty:
 			continue
 		var head: HBoxContainer = UI.hbox(5)
 		var bar: ColorRect = ColorRect.new()
@@ -408,6 +450,8 @@ func _tier_sections(ids: Array, make: Callable, columns: int, height: float) -> 
 		grid.add_theme_constant_override("v_separation", 4)
 		for id in list:
 			grid.add_child(make.call(id))
+		if list.is_empty():
+			grid.add_child(_soon_card())
 		v.add_child(grid)
 	if ids.is_empty():
 		v.add_child(UI.label("Пусто", 10, Pal.TEXT_DIM))
@@ -416,6 +460,21 @@ func _tier_sections(ids: Array, make: Callable, columns: int, height: float) -> 
 	sc.custom_minimum_size = Vector2(0, height)
 	sc.add_child(v)
 	return sc
+
+
+## Пустой класс в Магазине: замок и «Скоро».
+func _soon_card() -> Control:
+	var card: PanelContainer = UI.card(Vector2(86, 0))
+	var c: VBoxContainer = UI.vbox(2)
+	card.add_child(c)
+	var lb: CenterContainer = CenterContainer.new()
+	lb.custom_minimum_size = Vector2(0, 40)
+	lb.add_child(UI.pix(Data.ui_tex("icon_lock"), 2))
+	c.add_child(lb)
+	var n: Label = UI.label("Скоро", 10, Pal.TEXT_DIM)
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	c.add_child(n)
+	return card
 
 
 func _shop_card(id: String) -> Control:
@@ -432,8 +491,8 @@ func _shop_card(id: String) -> Control:
 	var n: Label = UI.label(t["name"], 10, Pal.GOLD)
 	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	c.add_child(n)
-	var tg: Label = UI.label(Data.targets_text(id).split(" (")[0], 10, Pal.TEXT_DIM)
-	tg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var tg: CenterContainer = CenterContainer.new()
+	tg.add_child(UI.targets_row(id, 0, false))
 	c.add_child(tg)
 	if Game.owned.has(id):
 		var st: Label = UI.label("Есть", 10, Pal.GREEN)
@@ -441,15 +500,24 @@ func _shop_card(id: String) -> Control:
 		c.add_child(st)
 	else:
 		var price: int = int(t.get("price", 0))
-		var buy: Button = UI.go_button("%d" % price, func() -> void:
+		var price_c: int = int(t.get("price_crystals", 0))
+		# цена: монеты (+ кристаллы для Лучемёта и Бомбарды)
+		var pr: HBoxContainer = UI.hbox(2)
+		pr.alignment = BoxContainer.ALIGNMENT_CENTER
+		pr.add_child(UI.money_icon("coin"))
+		pr.add_child(UI.label(str(price), 10, Pal.GOLD if Game.coins >= price else Pal.RED))
+		if price_c > 0:
+			pr.add_child(UI.label("+", 10, Pal.TEXT_DIM))
+			pr.add_child(UI.money_icon("crystal"))
+			pr.add_child(UI.label(str(price_c), 10, Pal.CYAN if Game.crystals >= price_c else Pal.RED))
+		c.add_child(pr)
+		var buy: Button = UI.go_button("Купить", func() -> void:
 			var r: Array = Game.buy_tower(id)
 			toast(r[1], Pal.GREEN if r[0] else Pal.RED)
 			Audio.play("upgrade" if r[0] else "deny", 0.0)
 			if r[0]:
 				open_shop(), Vector2(0, 20))
-		buy.icon = Data.ui_tex("icon_coin")
-		buy.add_theme_constant_override("icon_max_width", 12)
-		buy.disabled = Game.coins < price
+		buy.disabled = Game.coins < price or Game.crystals < price_c
 		c.add_child(buy)
 	return card
 

@@ -1,6 +1,6 @@
 class_name Toaster
 extends VBoxContainer
-## Сообщения по центру экрана: всплывают в рамке и сами исчезают.
+## Сообщения по центру экрана: всплывают (без рамки, текст с обводкой) и сами исчезают.
 ## Новые — снизу, до 3 одновременно; одинаковое сообщение не дублируется, а «подпрыгивает».
 
 const LIFE: float = 2.4
@@ -25,12 +25,12 @@ func push(text: String, color: Color = Pal.GOLD) -> void:
 	var row: CenterContainer = CenterContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.set_meta("text", text)
-	var p: PanelContainer = UI.panel()
-	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var l: Label = UI.label(text, 10, color)
+	# без рамки: крупный текст с тёмной обводкой, читается на любом фоне
+	var l: Label = UI.label(text, 15, color)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	p.add_child(l)
-	row.add_child(p)
+	l.add_theme_constant_override("outline_size", 4)
+	l.add_theme_color_override("font_outline_color", Pal.INK)
+	row.add_child(l)
 	add_child(row)
 	while get_child_count() > MAX_ITEMS:
 		var old: Node = get_child(0)
