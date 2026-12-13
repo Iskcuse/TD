@@ -8,3 +8,5 @@ builds/
 tools/__pycache__/
 _backup_v0_1/
 Claude outputs/
+# вложенный пустой репозиторий от GitHub Desktop — не нужен
+TD/
