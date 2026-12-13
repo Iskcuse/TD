@@ -27,6 +27,7 @@ var grid_rows: Array = []  # сетка «нельзя строить»: стр�
 var grid_cell: int = 4
 var base_pos: Vector2
 var base_sprite: Sprite2D
+var base_flag: Sprite2D
 
 var money: int = 0
 var lives: int = 0
@@ -36,7 +37,32 @@ var enemies: Array = []
 var towers: Array = []
 var kills_this_match: int = 0
 var _rewarded: Dictionary = {}
+## Кратеры Бомбарды: [центр, радиус, до какой волны нельзя строить].
+var craters: Array = []
+## Зажата ли «Зарядка» Лучемёта кнопкой в панели башни.
+var charge_button: bool = false
+var _auto_wait: float = 0.0
 var _base_anim: float = 0.0
+
+
+func _process(delta: float) -> void:
+	_base_anim += delta * 8.0
+	base_flag.frame = int(_base_anim) % 6
+	_auto_tick(delta)
+
+
+## Auto: следующая волна сама, как только поле пусто (первая — через 3 с). Бонус за досрочный вызов не даётся.
+func _auto_tick(delta: float) -> void:
+	if not Game.auto_waves or game_over or not waves.can_call_next():
+		_auto_wait = 0.0
+		return
+	if waves.current >= 0 and not enemies.is_empty():
+		_auto_wait = 0.0
+		return
+	_auto_wait += delta
+	if _auto_wait >= (3.0 if waves.current < 0 else 1.0):
+		_auto_wait = 0.0
+		waves.call_next(false)
 
 
 func _ready() -> void:
@@ -67,6 +93,12 @@ func _ready() -> void:
 	base_sprite.offset = Vector2(0, -base_sprite.texture.get_height() / 2.0 + 3.0)
 	base_sprite.position = base_pos
 	world.add_child(base_sprite)
+	# флаг на Башне: отдельный спрайт поверх, 6 кадров волны
+	base_flag = Sprite2D.new()
+	base_flag.texture = Data.sprite("base_flag")
+	base_flag.hframes = 6
+	base_flag.offset = base_sprite.offset
+	base_sprite.add_child(base_flag)
 	money = int(map_info["money"])
 	lives = int(map_info["lives"])
 	max_lives = lives
@@ -96,6 +128,9 @@ func call_wave() -> void:
 
 
 func _on_wave_started(index: int, early_bonus: int) -> void:
+	var expired: Array = craters.filter(func(c: Array) -> bool: return index >= int(c[2]))
+	for c in expired:
+		craters.erase(c)
 	if early_bonus > 0:
 		add_money(early_bonus, base_pos + Vector2(0, -60))
 		hud.toast("Досрочный вызов! +%d монет" % early_bonus, Pal.GOLD)
@@ -111,6 +146,7 @@ func _on_wave_started(index: int, early_bonus: int) -> void:
 	else:
 		hud.banner("Волна %d" % (index + 1), "из %d" % waves.total(), Pal.GOLD)
 	hud.refresh()
+	Net.send_progress(index + 1, lives, waves.total())
 
 
 func _on_wave_cleared(index: int) -> void:
@@ -186,6 +222,7 @@ func _on_enemy_reached(e: Enemy) -> void:
 	base_sprite.scale = Vector2(0.56, 0.45)
 	tw.tween_property(base_sprite, "scale", Vector2(0.5, 0.5), 0.3).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
 	hud.refresh()
+	Net.send_progress(waves.current + 1, lives, waves.total())
 	if lives <= 0:
 		_finish(false)
 	else:
@@ -280,6 +317,21 @@ func add_decal(tex: Texture2D, frames: int, at: Vector2) -> void:
 
 func muzzle_flash(tower_id: String, at: Vector2, flipped: bool) -> void:
 	var dir: float = -1.0 if flipped else 1.0
+	if tower_id == "lipun":
+		add_fx(Debris.burst(at, 4, [Color("8fca5c"), Color("5a9a3a")], 18.0, 8.0, 0.35, 0.0, 40.0))
+		Audio.play(Data.TOWERS[tower_id]["sfx"])
+		return
+	if tower_id == "salut":
+		add_fx(Debris.burst(at, 6, [Pal.SMOKE, Color(0.85, 0.82, 0.75, 0.7)], 12.0, 6.0, 0.7, 0.0, -25.0))
+		add_fx(FxRing.make(at, 4.0, Pal.FIRE, 0.1))
+		Audio.play(Data.TOWERS[tower_id]["sfx"])
+		return
+	if tower_id == "bombard":
+		add_fx(FxRing.make(at, 8.0, Pal.FIRE, 0.15))
+		add_fx(Debris.burst(at, 12, [Pal.SMOKE, Color(0.7, 0.68, 0.62, 0.8)], 20.0, 30.0, 1.0, 0.0, -30.0))
+		camera.add_trauma(0.2)
+		Audio.play("bomb_fire", 0.0)
+		return
 	if tower_id == "cannon":
 		add_fx(FxRing.make(at, 5.0, Pal.FIRE, 0.1))
 		add_fx(Debris.burst(at, 5, [Pal.SMOKE, Color(0.85, 0.82, 0.75, 0.7)], 14.0, 8.0, 0.6, 0.0, -20.0))
@@ -290,6 +342,8 @@ func muzzle_flash(tower_id: String, at: Vector2, flipped: bool) -> void:
 
 
 func shot_impact(tower_id: String, at: Vector2, ground: Vector2, splash: float) -> void:
+	if tower_id == "lipun" or tower_id == "salut":
+		return  # свои эффекты: slime_splat и salut_burst
 	if tower_id == "cannon":
 		var r: float = maxf(splash, 8.0)
 		add_fx(FxRing.make(ground + Vector2(0, -3), r, Pal.ORANGE, 0.3))
@@ -302,6 +356,97 @@ func shot_impact(tower_id: String, at: Vector2, ground: Vector2, splash: float) 
 		add_fx(FxRing.make(at, 4.0, Color("fff0b0"), 0.15))
 		add_fx(Debris.burst(at + Vector2(0, 20), 3, [Pal.FIRE, Color.WHITE], 25.0, 10.0, 0.3, 20.0, 60.0))
 		Audio.play("flak")
+
+
+## Липун: брызги слизи и зелёное пятно.
+func slime_splat(at: Vector2, ground: Vector2, radius: float) -> void:
+	add_fx(Debris.burst(at, 6, [Color("8fca5c"), Color("5a9a3a"), Color("c8f08a")], 22.0, 14.0, 0.5, 0.0, 60.0))
+	if radius > 0.0:
+		add_fx(FxRing.make(ground, radius, Color("8fca5c"), 0.3, false))
+	Audio.play("slime_hit", 0.1)
+
+
+## Салютница: разноцветный салют в воздухе.
+func salut_burst(at: Vector2, radius: float) -> void:
+	var cols: Array = [Pal.GOLD, Pal.CYAN, Pal.RED, Color("c08ae8"), Pal.GREEN]
+	var c: Color = cols[randi() % cols.size()]
+	add_fx(FxRing.make(at, radius, c, 0.35, false))
+	add_fx(Debris.burst(at, 18, [c, c.lightened(0.4), Color.WHITE], 60.0, 20.0, 0.8, 18.0, 50.0))
+	camera.add_trauma(0.1)
+	Audio.play("rocket_hit", 0.08)
+
+
+func fire_puddle(at: Vector2, dps: float, time: float, source: Tower) -> void:
+	var p: FirePuddle = FirePuddle.new()
+	p.position = at.round()
+	p.dps = dps
+	p.life = time
+	p.source = source
+	p.match_ref = self
+	decals.add_child(p)
+
+
+func beam_charge_held() -> bool:
+	return charge_button or Input.is_physical_key_pressed(KEY_C)
+
+
+# ---------- Бомбарда ----------
+
+func begin_bomb(t: Tower = null) -> void:
+	if t == null:
+		for tw in towers:
+			if tw.bomb_ready():
+				t = tw
+				break
+		if t == null:
+			for tw in towers:
+				if tw.kind == "bomb":
+					t = tw
+	if t == null or t.kind != "bomb":
+		return
+	if not t.bomb_ready():
+		Audio.play("deny", 0.0)
+		hud.toast("Бомба перезаряжается: %d с" % ceili(t.bomb_left), Pal.RED)
+		return
+	build.begin_bomb(t)
+
+
+func drop_bomb(t: Tower, at: Vector2) -> void:
+	if not is_instance_valid(t) or not t.bomb_ready():
+		return
+	t.launch_bomb(at)
+	var s: Dictionary = t.stats()
+	var b: Bomb = Bomb.new()
+	b.position = at.round()
+	b.damage = float(s["damage"])
+	b.radius = float(s["splash"])
+	b.source = t
+	b.match_ref = self
+	add_fx(b)
+	hud.refresh()
+
+
+func bomb_explode(at: Vector2, damage: float, radius: float, source: Tower) -> void:
+	for e in enemies_near(at, radius, true, true):
+		if e.take_damage(damage) and is_instance_valid(source):
+			source.kills += 1
+	add_fx(FxRing.make(at, radius, Color(1.0, 0.6, 0.3), 0.45, false))
+	add_fx(FxRing.make(at + Vector2(0, -6), 24.0, Pal.FIRE, 0.3))
+	add_fx(Debris.burst(at, 40, [Color("8a6440"), Color("6a4a30"), Pal.FIRE, Pal.ORANGE], 110.0, 120.0, 1.1, 2.0))
+	add_fx(Debris.burst(at + Vector2(0, -8), 14, [Color(0.6, 0.58, 0.55, 0.8), Pal.SMOKE], 30.0, 20.0, 1.4, 4.0, -30.0))
+	for i in range(3):
+		add_decal(CRATER, 3, at + Vector2(randf_range(-10, 10), randf_range(-4, 4)))
+	camera.add_trauma(0.9)
+	Audio.play("bomb_boom", 0.0)
+	craters.append([at, 20.0, waves.current + 2])
+
+
+func count_towers(id: String) -> int:
+	var n: int = 0
+	for t in towers:
+		if t.id == id:
+			n += 1
+	return n
 
 
 # ---------- постройка ----------
@@ -367,7 +512,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			build.cancel()
 			build.select(null)
 		elif mb.button_index == MOUSE_BUTTON_LEFT:
-			if build.placing != "":
+			if build.bomb_tower != null:
+				var bt: Tower = build.bomb_tower
+				build.cancel()
+				drop_bomb(bt, p)
+			elif build.placing != "":
 				build.try_place(p)
 			else:
 				var t: Tower = build.tower_at(p)
@@ -379,6 +528,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if key == null or not key.pressed or key.echo:
 		return
 	match key.physical_keycode:
+		KEY_Q:
+			# отмена: выбранная для постройки башня или выделение
+			build.cancel()
+			build.select(null)
 		KEY_SPACE:
 			call_wave()
 		KEY_U:
@@ -389,6 +542,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			cycle_selected_mode()
 		KEY_F:
 			hud.cycle_speed()
+		KEY_B:
+			begin_bomb(build.selected if is_instance_valid(build.selected) and build.selected.kind == "bomb" else null)
+		KEY_A:
+			hud.toggle_auto()
 		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5:
 			var slot: int = key.physical_keycode - KEY_1
 			hud.pick_slot(slot)

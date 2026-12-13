@@ -8,9 +8,13 @@ var _modal: Control
 var _crystal_label: Label
 var _coin_label: Label
 var _hotbar_box: HBoxContainer
-var _toast: Label
-var _toast_tw: Tween
+var _toaster: Toaster
 var _hotbar_panel: PanelContainer
+var _left: Control
+var _left_w: float = 94.0
+var _left_arrow: TextureButton
+var _bar_arrow: TextureButton
+var _bar_size: Vector2 = Vector2.ZERO
 var _mp_body: VBoxContainer
 var _ip_text: String = ""
 var _name_first: bool = false
@@ -27,9 +31,12 @@ func build() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 	# слева по центру: меню 2×2 (Играть, Магазин / Инвентарь, Индекс) — равные промежутки,
-	# подписи во всплывающих подсказках. Под меню — монеты и кристаллы, без рамки.
+	# под ним — кошелёк (монеты и кристаллы) в своей рамке. Стрелка справа прячет всё влево.
 	const ICON: float = 44.0
 	const GAP: float = 6.0
+	_left = Control.new()
+	_left.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_left)
 	var grid: GridContainer = GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", int(GAP))
@@ -38,13 +45,20 @@ func build() -> void:
 			["inventory", "Инвентарь", open_inventory], ["index", "Индекс", open_index]]:
 		grid.add_child(_menu_button(item[0], item[1], item[2]))
 	var grid_h: float = ICON * 2.0 + GAP
-	grid.position = Vector2(8, roundf(180.0 - grid_h / 2.0))  # центр сетки — ровно середина экрана
-	_root.add_child(grid)
-	var wallet: VBoxContainer = UI.vbox(3)
-	wallet.position = Vector2(10, grid.position.y + grid_h + 8.0)
-	_coin_label = _wallet_row(wallet, "coin", Pal.GOLD, "Монеты — покупка башен в Магазине")
-	_crystal_label = _wallet_row(wallet, "crystal", Pal.CYAN, "Кристаллы")
-	_root.add_child(wallet)
+	_left_w = ICON * 2.0 + GAP
+	grid.position = Vector2(0, roundf(180.0 - grid_h / 2.0))  # центр сетки — ровно середина экрана
+	_left.add_child(grid)
+	var wallet: PanelContainer = UI.panel(Vector2(_left_w, 0))
+	var wv: VBoxContainer = UI.vbox(2)
+	wallet.add_child(wv)
+	_coin_label = _wallet_row(wv, "coin", Pal.GOLD, "Монеты — покупка башен в Магазине")
+	_crystal_label = _wallet_row(wv, "crystal", Pal.CYAN, "Кристаллы")
+	wallet.position = Vector2(0, grid.position.y + grid_h + 6.0)
+	_left.add_child(wallet)
+	_left_arrow = UI.icon_button(Data.ui_tex("btn_back_small"), 22.0, "Скрыть меню", toggle_left)
+	_left_arrow.position.y = roundf(180.0 - 11.0)
+	_root.add_child(_left_arrow)
+	_apply_left(false)
 	# справа снизу: настройки и выход
 	var br: HBoxContainer = UI.hbox(6)
 	br.add_child(UI.icon_button(Data.ui_tex("btn_settings"), 32.0, "Настройки: профиль, звук, экран [Esc]", open_settings))
@@ -59,31 +73,24 @@ func build() -> void:
 	bar.add_child(_hotbar_box)
 	_root.add_child(bar)
 	_hotbar_panel = bar
+	_bar_arrow = UI.icon_button(Data.ui_tex("btn_back_small"), 22.0, "Скрыть панель башен", toggle_bar)
+	_root.add_child(_bar_arrow)
 	_modal_root = Control.new()
 	_modal_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_modal_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_modal_root)
-	_toast = UI.label("", 10, Pal.GOLD)
-	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_toast.position = Vector2(120, 290)
-	_toast.size = Vector2(400, 12)
-	_toast.modulate.a = 0.0
-	_root.add_child(_toast)
+	_toaster = Toaster.new()
+	_root.add_child(_toaster)
 	Game.changed.connect(_refresh)
 	Net.players_changed.connect(_refresh_mp)
 	Net.lobbies_changed.connect(_refresh_mp)
 	Net.status_changed.connect(_refresh_mp)
+	Net.map_changed.connect(_refresh_mp)
 	_refresh()
 
 
-func toast(text: String) -> void:
-	_toast.text = text
-	if _toast_tw != null:
-		_toast_tw.kill()
-	_toast.modulate.a = 1.0
-	_toast_tw = create_tween()
-	_toast_tw.tween_interval(1.8)
-	_toast_tw.tween_property(_toast, "modulate:a", 0.0, 0.4)
+func toast(text: String, color: Color = Pal.GOLD) -> void:
+	_toaster.push(text, color)
 
 
 func _refresh() -> void:
@@ -95,10 +102,59 @@ func _refresh() -> void:
 		var b: Button = UI.slot(Data.tower_icon(id) if id != "" else null, open_inventory, 32.0)
 		b.tooltip_text = Data.TOWERS[id]["name"] if id != "" else "Пустой слот — откройте инвентарь"
 		_hotbar_box.add_child(b)
-	# панель башен целиком над нижним краем экрана
+	# панель башен целиком над нижним краем экрана; стрелка слева от неё
 	_hotbar_panel.reset_size()
-	var hs: Vector2 = _hotbar_panel.get_combined_minimum_size()
-	_hotbar_panel.position = Vector2(roundf(320 - hs.x / 2.0), 360 - 6 - hs.y)
+	_bar_size = _hotbar_panel.get_combined_minimum_size()
+	_apply_bar(false)
+
+
+# ---------- сворачивание меню и панели башен ----------
+
+## Левое меню с кошельком уезжает за левый край; стрелка остаётся у края и разворачивается.
+func toggle_left() -> void:
+	Game.ui_left_hidden = not Game.ui_left_hidden
+	Game.save()
+	_apply_left(true)
+
+
+func _apply_left(animate: bool) -> void:
+	var hidden: bool = Game.ui_left_hidden
+	var lx: float = -_left_w - 12.0 if hidden else 8.0
+	var ax: float = 4.0 if hidden else 8.0 + _left_w + 4.0
+	_left_arrow.flip_h = hidden
+	_left_arrow.tooltip_text = "Показать меню" if hidden else "Скрыть меню"
+	if animate:
+		var tw: Tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(_left, "position:x", lx, 0.25)
+		tw.tween_property(_left_arrow, "position:x", ax, 0.25)
+	else:
+		_left.position.x = lx
+		_left_arrow.position.x = ax
+
+
+## Панель башен уезжает вниз за край экрана; стрелка остаётся внизу и смотрит вверх.
+func toggle_bar() -> void:
+	Game.ui_bar_hidden = not Game.ui_bar_hidden
+	Game.save()
+	_apply_bar(true)
+
+
+func _apply_bar(animate: bool) -> void:
+	var hidden: bool = Game.ui_bar_hidden
+	var shown_y: float = 360 - 6 - _bar_size.y
+	var bx: float = roundf(320 - _bar_size.x / 2.0)
+	var by: float = 366.0 if hidden else shown_y
+	var arrow_pos: Vector2 = Vector2(bx - 26.0, (360.0 - 6.0 - 22.0) if hidden else roundf(shown_y + _bar_size.y / 2.0 - 11.0))
+	_bar_arrow.rotation_degrees = 90.0 if hidden else -90.0  # «<» повёрнутая: вниз — спрятать, вверх — показать
+	_bar_arrow.tooltip_text = "Показать панель башен" if hidden else "Скрыть панель башен"
+	_hotbar_panel.position.x = bx
+	if animate:
+		var tw: Tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(_hotbar_panel, "position:y", by, 0.25)
+		tw.tween_property(_bar_arrow, "position", arrow_pos, 0.25)
+	else:
+		_hotbar_panel.position.y = by
+		_bar_arrow.position = arrow_pos
 
 
 func _open(title: String, min_size: Vector2) -> VBoxContainer:
@@ -184,39 +240,49 @@ func open_play() -> void:
 
 
 func open_story() -> void:
-	var body: VBoxContainer = _open("Сюжет", Vector2(330, 0))
+	var body: VBoxContainer = _open("Сюжет", Vector2(600, 0))
 	var row: HBoxContainer = UI.hbox(6)
 	body.add_child(row)
 	for i in range(Data.MAP_ORDER.size()):
 		var id: String = Data.MAP_ORDER[i]
 		var mp: Dictionary = Data.MAPS[id]
-		var card: PanelContainer = UI.card(Vector2(160, 0))
+		var card: PanelContainer = UI.card(Vector2(140, 0))
 		var col: VBoxContainer = UI.vbox(3)
 		card.add_child(col)
-		col.add_child(UI.label("%d. %s" % [i + 1, mp["name"]], 15, Pal.GOLD))
-		col.add_child(UI.icon(load(mp["image"]), Vector2(152, 86)))
+		# следующая карта открывается, когда пройдена предыдущая
+		var locked: bool = i > 0 and int(Game.map_stars.get(Data.MAP_ORDER[i - 1], 0)) == 0
+		col.add_child(UI.label("%d. %s" % [i + 1, mp["name"]], 15, Pal.TEXT_DIM if locked else Pal.GOLD))
+		if locked:
+			var lb: CenterContainer = CenterContainer.new()
+			lb.custom_minimum_size = Vector2(132, 74)
+			lb.add_child(UI.pix(Data.ui_tex("icon_lock"), 2))
+			col.add_child(lb)
+			col.add_child(UI.label("Пройдите «%s»" % Data.MAPS[Data.MAP_ORDER[i - 1]]["name"], 10, Pal.TEXT_DIM))
+			row.add_child(card)
+			continue
+		col.add_child(UI.icon(load(mp["image"]), Vector2(132, 74)))
 		var stars: int = int(Game.map_stars.get(id, 0))
 		var star_row: HBoxContainer = UI.hbox(2)
 		for si in range(3):
 			star_row.add_child(UI.pix(Data.ui_tex("icon_star" if si < stars else "icon_star_off")))
-		star_row.add_child(UI.label("   Награда:", 10, Pal.TEXT_DIM))
+		star_row.add_child(UI.label(" Награда:", 10, Pal.TEXT_DIM))
 		star_row.add_child(UI.money_icon("crystal"))
 		star_row.add_child(UI.label(str(mp["crystals"]), 10, Pal.CYAN))
 		col.add_child(star_row)
 		var d: Label = UI.label(mp["desc"], 10, Pal.TEXT_DIM)
 		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		d.custom_minimum_size = Vector2(150, 0)
+		d.custom_minimum_size = Vector2(130, 0)
 		col.add_child(d)
 		col.add_child(UI.go_button("Играть", func() -> void:
 			if not Game.start_map(id):
 				toast("Наденьте хотя бы одну башню в инвентаре!"), Vector2(0, 24)))
 		row.add_child(card)
-	var soon: PanelContainer = UI.card(Vector2(150, 0))
+	var soon: PanelContainer = UI.card(Vector2(110, 0))
 	var sc: VBoxContainer = UI.vbox(3)
 	soon.add_child(sc)
-	sc.add_child(UI.label("2. ???", 15, Pal.TEXT_DIM))
+	sc.add_child(UI.label("%d. ???" % (Data.MAP_ORDER.size() + 1), 15, Pal.TEXT_DIM))
 	var lock_box: CenterContainer = CenterContainer.new()
-	lock_box.custom_minimum_size = Vector2(142, 86)
+	lock_box.custom_minimum_size = Vector2(102, 74)
 	lock_box.add_child(UI.pix(Data.ui_tex("icon_lock"), 2))
 	sc.add_child(lock_box)
 	sc.add_child(UI.label("Скоро", 10, Pal.TEXT_DIM))
@@ -224,7 +290,7 @@ func open_story() -> void:
 
 
 func open_shop() -> void:
-	var body: VBoxContainer = _open("Магазин", Vector2(360, 0))
+	var body: VBoxContainer = _open("Магазин", Vector2(380, 0))
 	var tabs: HBoxContainer = UI.hbox(4)
 	body.add_child(tabs)
 	var bal: HBoxContainer = UI.hbox(4)
@@ -236,50 +302,7 @@ func open_shop() -> void:
 	content.custom_minimum_size = Vector2(0, 110)
 	var show_towers: Callable = func() -> void:
 		UI.clear(content)
-		var grid: GridContainer = GridContainer.new()
-		grid.columns = 4
-		grid.add_theme_constant_override("h_separation", 4)
-		content.add_child(grid)
-		for id in Data.TOWER_ORDER:
-			var t: Dictionary = Data.TOWERS[id]
-			var card: PanelContainer = UI.card(Vector2(84, 0))
-			var c: VBoxContainer = UI.vbox(2)
-			card.add_child(c)
-			var pic: CenterContainer = CenterContainer.new()
-			pic.add_child(UI.pix(Data.tower_icon(id)))
-			c.add_child(pic)
-			var n: Label = UI.label(t["name"], 10, Pal.GOLD)
-			n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			c.add_child(n)
-			if Game.owned.has(id):
-				var st: Label = UI.label("Есть", 10, Pal.GREEN)
-				st.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-				c.add_child(st)
-			else:
-				var price: int = int(t.get("price", 0))
-				var buy: Button = UI.go_button("%d" % price, func() -> void:
-					var r: Array = Game.buy_tower(id)
-					toast(r[1])
-					Audio.play("upgrade" if r[0] else "deny", 0.0)
-					if r[0]:
-						open_shop(), Vector2(0, 20))
-				buy.icon = Data.ui_tex("icon_coin")
-				buy.add_theme_constant_override("icon_max_width", 12)
-				buy.disabled = Game.coins < price
-				c.add_child(buy)
-			grid.add_child(card)
-		for i in range(2):
-			var card: PanelContainer = UI.card(Vector2(84, 0))
-			var c: VBoxContainer = UI.vbox(2)
-			card.add_child(c)
-			var lb: CenterContainer = CenterContainer.new()
-			lb.custom_minimum_size = Vector2(0, 38)
-			lb.add_child(UI.pix(Data.ui_tex("icon_lock"), 2))
-			c.add_child(lb)
-			var n: Label = UI.label("Скоро", 10, Pal.TEXT_DIM)
-			n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			c.add_child(n)
-			grid.add_child(card)
+		content.add_child(_tier_sections(Data.TOWER_ORDER, func(id: String) -> Control: return _shop_card(id), 4, 232))
 	var show_skills: Callable = func() -> void:
 		UI.clear(content)
 		var c: CenterContainer = CenterContainer.new()
@@ -332,26 +355,103 @@ func open_inventory() -> void:
 		b.tooltip_text = Data.TOWERS[id]["name"] if id != "" else "Пусто"
 		slots.add_child(b)
 	body.add_child(HSeparator.new())
-	body.add_child(UI.label("Ваши башни (нажмите, чтобы надеть/снять):", 10, Pal.TEXT_DIM))
-	var grid: GridContainer = GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 6)
-	body.add_child(grid)
-	for id in Data.TOWER_ORDER:
-		if not Game.owned.has(id):
+	body.add_child(UI.label("Ваши башни по классам (нажмите, чтобы надеть/снять):", 10, Pal.TEXT_DIM))
+	var mine: Array = Data.TOWER_ORDER.filter(func(id: String) -> bool: return Game.owned.has(id))
+	body.add_child(_tier_sections(mine, func(id: String) -> Control: return _inv_card(id), 5, 170))
+
+
+func _inv_card(id: String) -> Control:
+	var t: Dictionary = Data.TOWERS[id]
+	var on: bool = Game.hotbar.has(id)
+	var b: Button = UI.slot(Data.tower_icon(id), func() -> void:
+		if not Game.equip_toggle(id):
+			toast("Все 5 слотов заняты", Pal.RED)
+		open_inventory(), 44.0)
+	b.add_theme_constant_override("icon_max_width", 34)
+	b.tooltip_text = "%s — %s\n%s · цели: %s\n%s" % [t["name"], "надета" if on else "не надета",
+		Data.tier(id)["name"], Data.targets_text(id), t["desc"]]
+	if on:
+		# зелёная метка «надета» в углу слота
+		var mark: ColorRect = ColorRect.new()
+		mark.color = Pal.GREEN
+		mark.position = Vector2(36, 4)
+		mark.size = Vector2(4, 4)
+		mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(mark)
+	var col: VBoxContainer = UI.vbox(1)
+	col.add_child(b)
+	var n: Label = UI.label(t["name"], 10, Pal.GREEN if on else Pal.TEXT)
+	n.custom_minimum_size = Vector2(44, 0)
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(n)
+	return col
+
+
+## Секции по классам башен (Starter, Advanced…): заголовок цвета класса с подсказкой и сетка карточек.
+func _tier_sections(ids: Array, make: Callable, columns: int, height: float) -> Control:
+	var v: VBoxContainer = UI.vbox(4)
+	for tr in Data.TIERS:
+		var list: Array = ids.filter(func(id: String) -> bool: return Data.TOWERS[id].get("tier", "starter") == tr["id"])
+		if list.is_empty():
 			continue
-		var t: Dictionary = Data.TOWERS[id]
-		var on: bool = Game.hotbar.has(id)
-		var b: Button = UI.slot(Data.tower_icon(id), func() -> void:
-			if not Game.equip_toggle(id):
-				toast("Все 5 слотов заняты")
-			open_inventory(), 48.0)
-		b.add_theme_constant_override("icon_max_width", 34)
-		b.tooltip_text = "%s — %s\n%s" % [t["name"], "надета" if on else "не надета", t["desc"]]
-		var col: VBoxContainer = UI.vbox(1)
-		col.add_child(b)
-		col.add_child(UI.label(t["name"] + ("  (надета)" if on else ""), 10, Pal.GREEN if on else Pal.TEXT))
-		grid.add_child(col)
+		var head: HBoxContainer = UI.hbox(5)
+		var bar: ColorRect = ColorRect.new()
+		bar.color = tr["color"]
+		bar.custom_minimum_size = Vector2(3, 10)
+		head.add_child(bar)
+		head.add_child(UI.label(tr["name"], 10, tr["color"]))
+		head.add_child(UI.label(tr["hint"], 10, Pal.TEXT_DIM))
+		v.add_child(head)
+		var grid: GridContainer = GridContainer.new()
+		grid.columns = columns
+		grid.add_theme_constant_override("h_separation", 4)
+		grid.add_theme_constant_override("v_separation", 4)
+		for id in list:
+			grid.add_child(make.call(id))
+		v.add_child(grid)
+	if ids.is_empty():
+		v.add_child(UI.label("Пусто", 10, Pal.TEXT_DIM))
+	var sc: ScrollContainer = ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.custom_minimum_size = Vector2(0, height)
+	sc.add_child(v)
+	return sc
+
+
+func _shop_card(id: String) -> Control:
+	var t: Dictionary = Data.TOWERS[id]
+	var card: PanelContainer = UI.card(Vector2(86, 0))
+	card.tooltip_text = "%s\n%s · цели: %s\n%s" % [t["name"], Data.tier(id)["name"], Data.targets_text(id), t["desc"]]
+	card.mouse_filter = Control.MOUSE_FILTER_PASS
+	var c: VBoxContainer = UI.vbox(2)
+	card.add_child(c)
+	var pic: CenterContainer = CenterContainer.new()
+	pic.custom_minimum_size = Vector2(0, 40)
+	pic.add_child(UI.pix(Data.tower_icon(id, Data.tower_levels(id) - 1 if Game.owned.has(id) else 0)))
+	c.add_child(pic)
+	var n: Label = UI.label(t["name"], 10, Pal.GOLD)
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	c.add_child(n)
+	var tg: Label = UI.label(Data.targets_text(id).split(" (")[0], 10, Pal.TEXT_DIM)
+	tg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	c.add_child(tg)
+	if Game.owned.has(id):
+		var st: Label = UI.label("Есть", 10, Pal.GREEN)
+		st.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		c.add_child(st)
+	else:
+		var price: int = int(t.get("price", 0))
+		var buy: Button = UI.go_button("%d" % price, func() -> void:
+			var r: Array = Game.buy_tower(id)
+			toast(r[1], Pal.GREEN if r[0] else Pal.RED)
+			Audio.play("upgrade" if r[0] else "deny", 0.0)
+			if r[0]:
+				open_shop(), Vector2(0, 20))
+		buy.icon = Data.ui_tex("icon_coin")
+		buy.add_theme_constant_override("icon_max_width", 12)
+		buy.disabled = Game.coins < price
+		c.add_child(buy)
+	return card
 
 
 func open_index() -> void:
@@ -425,9 +525,52 @@ func open_name(first: bool) -> void:
 
 func open_multiplayer() -> void:
 	var body: VBoxContainer = _open("Мультиплеер — общее лобби", Vector2(300, 0))
+	body.custom_minimum_size = Vector2(290, 0)
 	_mp_body = UI.vbox(5)
 	body.add_child(_mp_body)
 	_refresh_mp()
+
+
+## Выбор карты для общего боя: хост выбирает и запускает, остальные видят выбор.
+func _mp_maps() -> Control:
+	var v: VBoxContainer = UI.vbox(3)
+	var host: bool = Net.is_host()
+	v.add_child(UI.label("Карта боя" + ("" if host else " (выбирает хост)") + ":", 10, Pal.GOLD))
+	var row: HBoxContainer = UI.hbox(4)
+	for id in Data.MAP_ORDER:
+		var mp: Dictionary = Data.MAPS[id]
+		var chosen: bool = Net.mp_map == id
+		var b: Button = UI.slot(load(mp["image"]), func() -> void:
+			Net.choose_map(id)
+			_refresh_mp(), 0.0)
+		b.custom_minimum_size = Vector2(88, 50)
+		b.add_theme_constant_override("icon_max_width", 82)
+		b.disabled = not host
+		b.tooltip_text = "%s — %s\nВолн: %d" % [mp["name"], mp["desc"], mp["waves"].size()]
+		if chosen:
+			b.modulate = Color.WHITE
+		elif not host:
+			b.modulate = Color(0.55, 0.55, 0.6)
+		else:
+			b.modulate = Color(0.75, 0.75, 0.8)
+		var col: VBoxContainer = UI.vbox(1)
+		col.add_child(b)
+		var n: Label = UI.label(("> " if chosen else "") + mp["name"], 10, Pal.GOLD if chosen else Pal.TEXT_DIM)
+		n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		n.custom_minimum_size = Vector2(88, 0)
+		col.add_child(n)
+		row.add_child(col)
+	v.add_child(row)
+	if host:
+		v.add_child(UI.go_button("Начать бой для всех: %s" % Data.MAPS[Net.mp_map]["name"], func() -> void:
+			if Game.equipped().is_empty():
+				toast("Наденьте хотя бы одну башню в инвентаре!", Pal.RED)
+				return
+			Net.start_for_all(), Vector2(0, 24)))
+		v.add_child(UI.label("У каждого своя Башня и свои монеты, волны одинаковые.", 10, Pal.TEXT_DIM))
+	else:
+		v.add_child(UI.label("Ждём, когда хост начнёт бой…", 10, Pal.TEXT_DIM))
+	return v
 
 
 func _refresh_mp() -> void:
@@ -447,6 +590,9 @@ func _refresh_mp() -> void:
 			var where: String = "" if p.get("scene", "lobby") == "lobby" else "  — в бою"
 			lst.add_child(UI.label("• %s #%s%s" % [p.get("name", "?"), str(p.get("id", "")).left(4), where], 10, Pal.CYAN))
 		_mp_body.add_child(lst)
+		if Net.online():
+			_mp_body.add_child(HSeparator.new())
+			_mp_body.add_child(_mp_maps())
 		_mp_body.add_child(UI.button("Выйти из лобби", func() -> void: Net.leave(), Vector2(0, 22)))
 		return
 	_mp_body.add_child(UI.go_button("Создать лобби", func() -> void: Net.host(), Vector2(0, 24)))

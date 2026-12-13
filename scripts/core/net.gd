@@ -7,6 +7,8 @@ extends Node
 signal players_changed
 signal lobbies_changed
 signal status_changed
+## Хост выбрал карту / запустил бой для всех.
+signal map_changed
 
 const PORT: int = 24680
 const DISCOVERY_PORT: int = 24681
@@ -20,6 +22,8 @@ var lobbies: Dictionary = {}
 var status: String = "Офлайн"
 var hosting: bool = false
 var scene: String = "lobby"
+## Карта, которую выбрал хост для общего боя.
+var mp_map: String = "beginning"
 
 var _listen: PacketPeerUDP = PacketPeerUDP.new()
 var _beacon: PacketPeerUDP = PacketPeerUDP.new()
@@ -125,6 +129,8 @@ func _on_server_gone() -> void:
 func _on_peer_connected(id: int) -> void:
 	# знакомимся с новым игроком
 	_hello.rpc_id(id, Game.player_id, Game.player_name, scene)
+	if multiplayer.is_server():
+		_map.rpc_id(id, mp_map)
 	_last_sent = []
 
 
@@ -186,9 +192,68 @@ func _state(pos: Vector2, flip: bool, frame: int) -> void:
 	if not players.has(from):
 		return
 	var p: Dictionary = players[from]
-	p["pos"] = Vector2(clampf(pos.x, 0, 640), clampf(pos.y, 0, 360))
+	p["pos"] = Vector2(clampf(pos.x, 0, 2000), clampf(pos.y, 0, 1200))
 	p["flip"] = flip
 	p["frame"] = clampi(frame, 0, 63)  # кадр героя (+32 — покачивается)
+
+
+# ---------- общий бой: карту выбирает хост ----------
+
+func is_host() -> bool:
+	return online() and multiplayer.is_server()
+
+
+## Хост меняет карту — все в лобби видят выбор.
+func choose_map(map_id: String) -> void:
+	if not is_host() or not Data.MAPS.has(map_id):
+		return
+	mp_map = map_id
+	map_changed.emit()
+	_map.rpc(map_id)
+
+
+## Хост запускает бой: у всех открывается выбранная карта, волны идут одинаково.
+func start_for_all() -> void:
+	if not is_host():
+		return
+	_start.rpc(mp_map)
+	_begin(mp_map)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _map(map_id: String) -> void:
+	if Data.MAPS.has(map_id):
+		mp_map = map_id
+		map_changed.emit()
+
+
+@rpc("authority", "call_remote", "reliable")
+func _start(map_id: String) -> void:
+	if Data.MAPS.has(map_id):
+		mp_map = map_id
+		_begin(map_id)
+
+
+func _begin(map_id: String) -> void:
+	if not Game.start_map(map_id):
+		# без надетых башен — ставим стартовые, чтобы не выпасть из общего боя
+		for id in Data.START_TOWERS:
+			Game.equip_toggle(id)
+		Game.start_map(map_id)
+
+
+## Прогресс в бою (волна, жизни) — союзники видят его в углу экрана.
+func send_progress(wave: int, lives: int, total: int) -> void:
+	if online():
+		_progress.rpc(wave, lives, total)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _progress(wave: int, lives: int, total: int) -> void:
+	var from: int = multiplayer.get_remote_sender_id()
+	if players.has(from):
+		players[from]["prog"] = [clampi(wave, 0, 99), clampi(lives, 0, 999), clampi(total, 0, 99)]
+		players_changed.emit()
 
 
 # ---------- поиск лобби в сети ----------

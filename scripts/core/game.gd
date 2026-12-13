@@ -20,6 +20,9 @@ var persist: bool = true
 var sfx_on: bool = true
 var music_on: bool = true
 var auto_waves: bool = false
+# свёрнуты ли в лобби левое меню и панель башен
+var ui_left_hidden: bool = false
+var ui_bar_hidden: bool = false
 # профиль: постоянный ID и имя (видно другим игрокам в лобби)
 var player_id: String = ""
 var player_name: String = ""
@@ -210,6 +213,8 @@ func save() -> void:
 	cfg.set_value("s", "sfx", sfx_on)
 	cfg.set_value("s", "music", music_on)
 	cfg.set_value("s", "auto", auto_waves)
+	cfg.set_value("s", "ui_left_hidden", ui_left_hidden)
+	cfg.set_value("s", "ui_bar_hidden", ui_bar_hidden)
 	cfg.set_value("profile", "id", player_id)
 	cfg.set_value("profile", "name", player_name)
 	cfg.save(SAVE_PATH)
@@ -234,6 +239,8 @@ func load_save() -> void:
 	sfx_on = bool(cfg.get_value("s", "sfx", true))
 	music_on = bool(cfg.get_value("s", "music", true))
 	auto_waves = bool(cfg.get_value("s", "auto", false))
+	ui_left_hidden = bool(cfg.get_value("s", "ui_left_hidden", false))
+	ui_bar_hidden = bool(cfg.get_value("s", "ui_bar_hidden", false))
 	player_id = str(cfg.get_value("profile", "id", ""))
 	player_name = str(cfg.get_value("profile", "name", ""))
 

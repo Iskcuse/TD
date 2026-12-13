@@ -4,7 +4,7 @@ extends Node2D
 
 const SPEED: float = 70.0
 const SPRINT: float = 1.6
-const FEET_R: float = 4.0
+const FEET_R: float = 3.0
 ## Герой (текстура вдвое детальнее мира): 0 — к нам, 1 — спиной, 2 — профиль стоя,
 ## 3–6 ходьба, 7–10 бег, 11–14 удар молотом (профиль смотрит вправо, влево — отражение),
 ## 15–18 ходьба вверх, 19–22 бег вверх, 23–26 ходьба вниз, 27–30 бег вниз.
@@ -39,9 +39,19 @@ var _dust_t: float = 0.0
 var _lights: Node2D
 var _remotes: Dictionary = {}  # peer_id -> {node, sprite, label}
 var ui: LobbyUI
+var _size: Vector2 = Vector2(640, 360)
+var _clouds: Node2D
+var _cloud_tex: Texture2D
+var _sc: float = 1.0
+var _flags: Array = []  # [Sprite2D, кадров]
+var _fountain: Node2D
+var _t: float = 0.0
+var _camera: Camera2D
 
 
 func _ready() -> void:
+	# камера отдалена (масштаб ≈0.7): сглаживаем при уменьшении, иначе пиксели «рвутся»
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_info = JSON.parse_string(FileAccess.get_file_as_string("res://assets/maps/lobby.json"))
 	var bg: Sprite2D = Sprite2D.new()
 	bg.texture = load(_info["image"])
@@ -49,6 +59,40 @@ func _ready() -> void:
 	bg.scale = Vector2.ONE * float(_info.get("map_scale", 1.0))
 	bg.z_index = -100
 	add_child(bg)
+	if _info.has("size"):
+		_size = Vector2(_info["size"][0], _info["size"][1])
+	var sc: float = float(_info.get("map_scale", 1.0))
+	_sc = sc
+	# облака плывут по небу, стена и башни (передний план верхней полосы) закрывают их
+	if _info.has("clouds"):
+		_cloud_tex = load(_info["clouds"])
+		_clouds = Node2D.new()
+		_clouds.z_index = -99
+		_clouds.draw.connect(_draw_clouds)
+		add_child(_clouds)
+	if _info.has("front"):
+		var fr: Sprite2D = Sprite2D.new()
+		fr.texture = load(_info["front"])
+		fr.centered = false
+		fr.scale = Vector2.ONE * sc
+		fr.z_index = -98
+		add_child(fr)
+	for key in _info.get("flags", {}).keys():
+		var fl: Dictionary = _info["flags"][key]
+		var f: Sprite2D = Sprite2D.new()
+		f.texture = load(fl["texture"])
+		f.hframes = int(fl["frames"])
+		f.centered = false
+		f.scale = Vector2.ONE * sc
+		f.position = Vector2(fl["pos"][0], fl["pos"][1])
+		f.z_index = -97
+		add_child(f)
+		_flags.append([f, int(fl["frames"])])
+	if _info.has("fountain"):
+		_fountain = Node2D.new()
+		_fountain.z_index = -60
+		_fountain.draw.connect(_draw_fountain)
+		add_child(_fountain)
 	_lights = Node2D.new()
 	_lights.z_index = -50
 	_lights.draw.connect(_draw_lights)
@@ -56,7 +100,7 @@ func _ready() -> void:
 	_doors = _info["doors"]
 	for door in _doors:
 		var l: Label = _outlined(door["label"], 10, Pal.GOLD)
-		l.position = Vector2(float(door["cx"]) - 60.0, float(_info.get("label_y", 58)))  # над аркой двери
+		l.position = Vector2(float(door["cx"]) - 60.0, float(_info.get("label_y", 38)))  # над аркой двери
 		l.size = Vector2(120, 12)
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.z_index = 5
@@ -72,6 +116,18 @@ func _ready() -> void:
 	var sp: Array = _info["spawn"]
 	_player.position = Vector2(sp[0], sp[1])
 	world.add_child(_player)
+	# камера идёт за игроком и не выходит за края лобби; отдалена так, что видно ≈80% площади
+	_camera = Camera2D.new()
+	var z: float = sqrt(640.0 * 360.0 / (0.8 * _size.x * _size.y))
+	_camera.zoom = Vector2(z, z)
+	_camera.limit_left = 0
+	_camera.limit_top = 0
+	_camera.limit_right = int(_size.x)
+	_camera.limit_bottom = int(_size.y)
+	_camera.position_smoothing_enabled = true
+	_camera.position_smoothing_speed = 7.0
+	_player.add_child(_camera)
+	_camera.make_current()
 	_prompt = _outlined("", 10, Color.WHITE)
 	_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt.size = Vector2(160, 12)
@@ -105,7 +161,7 @@ func _make_avatar(name_color: Color) -> Array:
 	var n: Node2D = Node2D.new()
 	n.draw.connect(func() -> void:
 		n.draw_set_transform(Vector2.ZERO, 0.0, Vector2(1.0, 0.4))
-		n.draw_circle(Vector2.ZERO, 9.0, Color(0, 0, 0, 0.3))
+		n.draw_circle(Vector2.ZERO, 8.0, Color(0, 0, 0, 0.3))
 		n.draw_set_transform(Vector2.ZERO))
 	var s: Sprite2D = Sprite2D.new()
 	s.texture = TEX_HERO
@@ -116,7 +172,7 @@ func _make_avatar(name_color: Color) -> Array:
 	var l: Label = _outlined("", 10, name_color)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.size = Vector2(120, 12)
-	l.position = Vector2(-60, -58)
+	l.position = Vector2(-60, -TEX_HERO.get_height() * HERO_SCALE - 12.0)
 	l.z_index = 30
 	n.add_child(l)
 	return [n, s, l]
@@ -132,6 +188,17 @@ func _blocked(p: Vector2) -> bool:
 	var b: Array = _info["bounds"]
 	if p.x < b[0] or p.y < b[1] or p.x > b[2] or p.y > b[3]:
 		return true
+	# сетка «где можно ходить» из картинки лобби (дорожки и площадь)
+	if _info.has("grid"):
+		var g: Dictionary = _info["grid"]
+		var c: float = float(g["cell"])
+		var rows: Array = g["rows"]
+		for off in [Vector2(-FEET_R, 0), Vector2(FEET_R, 0), Vector2(0, -FEET_R * 0.5), Vector2(0, FEET_R * 0.5)]:
+			var q: Vector2 = p + off
+			var cy: int = int(q.y / c)
+			var cx: int = int(q.x / c)
+			if cy < 0 or cy >= rows.size() or cx < 0 or cx >= str(rows[cy]).length() or str(rows[cy])[cx] == "1":
+				return true
 	for c in _info["circles"]:
 		if p.distance_to(Vector2(c[0], c[1])) < float(c[2]) + FEET_R:
 			return true
@@ -200,6 +267,13 @@ func _process(delta: float) -> void:
 	_player_sprite.flip_h = _flip and frame >= F_SIDE and frame < F_WALK_UP
 	_animate(_player_sprite, _walk, bob)
 	Net.send_state(_player.position, _player_sprite.flip_h, frame + (BOB if bob else 0))
+	_t += delta
+	for f in _flags:
+		f[0].frame = int(_t * 8.0 + f[0].position.x * 0.01) % int(f[1])
+	if _clouds != null:
+		_clouds.queue_redraw()
+	if _fountain != null:
+		_fountain.queue_redraw()
 	_update_remotes(delta)
 	_update_door_prompt()
 	_lights.queue_redraw()
@@ -256,7 +330,7 @@ func _update_door_prompt() -> void:
 	_prompt.visible = _near_door >= 0
 	if _near_door >= 0:
 		_prompt.text = "[E] %s" % _doors[_near_door]["label"]
-		_prompt.position = (_player.position + Vector2(-80, -68)).round()
+		_prompt.position = (_player.position + Vector2(-80, -66)).round()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -283,7 +357,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Искры и пыль от удара молотом о землю.
 func _hammer_fx() -> void:
-	var at: Vector2 = _player.position + Vector2(-14.0 if _flip else 14.0, -1.0)
+	var at: Vector2 = _player.position + Vector2(-12.0 if _flip else 12.0, -1.0)
 	add_child(Debris.burst(at, 10, [Color("ffd070"), Color("fff2a0"), Color("ff9a30")], 40.0, 60.0, 0.5, 2.0))
 	add_child(Debris.burst(at, 6, [Color(0.75, 0.62, 0.45, 0.8)], 25.0, 20.0, 0.6, 0.0, -15.0))
 	Audio.play("build")
@@ -301,4 +375,48 @@ func _draw_lights() -> void:
 		var flick: float = 0.85 + 0.15 * sin(t * (7.0 if l[2] == "fire" else 2.3) + i * 1.7) * (1.0 if l[2] == "fire" else 0.6)
 		var at: Vector2 = Vector2(l[0], l[1])
 		for k in range(3):
-			_lights.draw_circle(at, (18.0 - k * 5.0) * flick, Color(c, 0.07 + k * 0.05))
+			_lights.draw_circle(at, (12.0 - k * 3.5) * flick, Color(c, 0.07 + k * 0.05))
+
+
+# ---------- небо и вода ----------
+
+## Облака: слой во всю ширину лобби медленно едет вправо и заворачивается.
+func _draw_clouds() -> void:
+	var w: float = _size.x
+	var h: float = _cloud_tex.get_height() * _sc
+	var off: float = fmod(_t * 5.0, w)
+	_clouds.draw_texture_rect(_cloud_tex, Rect2(off, 0, w, h), false)
+	_clouds.draw_texture_rect(_cloud_tex, Rect2(off - w, 0, w, h), false)
+
+
+## Фонтан: блики на воде, расходящиеся круги и капли, падающие со струи.
+func _draw_fountain() -> void:
+	var f: Dictionary = _info["fountain"]
+	var c: Vector2 = Vector2(f["center"][0], f["center"][1])
+	var r: Vector2 = Vector2(f["radius"][0], f["radius"][1])
+	var sp: Vector2 = Vector2(f["spout"][0], f["spout"][1])
+	# круги на воде
+	for k in range(3):
+		var ph: float = fmod(_t * 0.5 + k / 3.0, 1.0)
+		var rr: Vector2 = r * (0.35 + 0.6 * ph)
+		_fountain.draw_set_transform(c + Vector2(0, 2), 0.0, Vector2(1.0, rr.y / rr.x))
+		_fountain.draw_arc(Vector2.ZERO, rr.x, 0.0, TAU, 40, Color(0.85, 0.97, 1.0, 0.35 * (1.0 - ph)), 1.0)
+	_fountain.draw_set_transform(Vector2.ZERO)
+	# блики: мерцающие пиксели в чаше
+	for i in range(22):
+		var cycle: float = floorf(_t * 2.0 + i * 0.37)
+		var a: float = fmod(sin(i * 12.9898 + cycle * 78.233) * 43758.5453, 1.0)
+		var d: float = fmod(sin(i * 4.1414 + cycle * 17.17) * 24634.6345, 1.0)
+		var ang: float = absf(a) * TAU
+		var rad: float = sqrt(absf(d)) * 0.9
+		var p: Vector2 = c + Vector2(cos(ang) * r.x * rad, sin(ang) * r.y * rad)
+		var life: float = fmod(_t * 2.0 + i * 0.37, 1.0)
+		var al: float = sin(life * PI)
+		_fountain.draw_rect(Rect2(p.round(), Vector2(1, 1)), Color(1, 1, 1, 0.8 * al))
+	# капли со струи: падают дугами в чашу
+	for i in range(14):
+		var ph2: float = fmod(_t * 0.9 + i / 14.0, 1.0)
+		var dir: float = -1.0 if i % 2 == 0 else 1.0
+		var spread: float = 10.0 + float(i % 4) * 4.0
+		var pos: Vector2 = sp + Vector2(dir * spread * ph2, -6.0 * ph2 + 34.0 * ph2 * ph2)
+		_fountain.draw_rect(Rect2(pos.round(), Vector2(1, 1)), Color(0.8, 0.95, 1.0, 0.85 * (1.0 - ph2 * 0.6)))

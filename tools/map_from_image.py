@@ -2,7 +2,7 @@
 ## 1) снимаем пиксель-арт в родную сетку (шаг 4 px), увеличиваем ×2 и обрезаем до 640×360;
 ## 2) находим дорогу по цвету песка, проводим среднюю линию — путь зомби;
 ## 3) строим сетку «нельзя строить» (клетка 4 px): всё, что не трава, плюс кроны деревьев.
-## Запуск: python tools/map_from_image.py
+## Запуск: python tools/map_from_image.py [beginning|river|meadow]
 import os, sys, json, math
 import numpy as np
 from PIL import Image
@@ -10,9 +10,6 @@ from scipy import ndimage
 from skimage.morphology import skeletonize
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, 'art_source', 'beginning_ref.png')
-OUT_PNG = os.path.join(ROOT, 'assets', 'maps', 'beginning.png')
-OUT_JSON = os.path.join(ROOT, 'assets', 'maps', 'beginning.json')
 W, H = 640, 360
 STEP = 4          # размер «пикселя» в исходной картинке
 CELL = 4          # клетка сетки постройки
@@ -27,6 +24,31 @@ TREES = [  # деревья
     (625, 265, 10), (400, 352, 9)]
 
 
+RIVER_TREES = [  # вторая карта «Река»: деревья и кусты (x, y, радиус в мире 640×360)
+    (10, 80, 14), (12, 180, 18), (30, 300, 20), (55, 340, 18), (12, 345, 12), (100, 352, 12),
+    (262, 315, 20), (598, 325, 20), (636, 322, 12), (632, 150, 16), (428, 10, 16), (577, 10, 14),
+    (612, 14, 14), (634, 6, 10),
+    (128, 45, 9), (135, 185, 9), (385, 67, 9), (552, 142, 9), (625, 265, 9), (352, 5, 8),
+    (395, 355, 8), (205, 352, 8), (560, 352, 8), (10, 240, 8), (440, 252, 10), (330, 322, 8), (342, 326, 8)]
+
+MEADOW_TREES = [  # третья карта «Meadow»: деревья, кусты, валун (x, y, радиус)
+    (12, 128, 18), (10, 225, 16), (45, 345, 18), (10, 350, 10), (48, 15, 16), (120, 5, 10),
+    (225, 318, 18), (265, 305, 18), (300, 325, 16), (428, 10, 16), (575, 10, 14), (610, 15, 14),
+    (617, 122, 14), (634, 150, 12), (595, 325, 20), (632, 325, 12), (232, 102, 12),
+    (128, 45, 9), (385, 67, 9), (552, 142, 10), (35, 255, 10)]
+
+MAPS = {
+    # снимаем пиксель-арт в сетку 4 px, обрезаем по центру
+    'beginning': dict(src='beginning_ref.png', native=True, start=None, goal=None, entry='left',
+                      trees=TREES, base_x=BASE_X),
+    # картинка 1344×756: обрезка 1280×720 по центру, в мир — ×0.5
+    'river': dict(src='river_ref.png', native=False, start=(20, 0), goal=(640, 75), entry='top',
+                  trees=RIVER_TREES, base_x=BASE_X),
+    'meadow': dict(src='meadow_ref.png', native=False, start=(0, 305), goal=(640, 75), entry='left',
+                   trees=MEADOW_TREES, base_x=BASE_X),
+}
+
+
 def to_native(a):
     h, w = a.shape[0] // STEP, a.shape[1] // STEP
     blk = a[:h * STEP, :w * STEP].reshape(h, STEP, w, STEP, 3)
@@ -34,15 +56,22 @@ def to_native(a):
     return np.median(core, axis=2).astype(np.uint8)
 
 
-def build():
-    a = np.asarray(Image.open(SRC).convert('RGB'))
-    nat = to_native(a)
-    big = Image.fromarray(nat).resize((nat.shape[1] * 2, nat.shape[0] * 2), Image.NEAREST)
-    ox, oy = (big.width - W) // 2, (big.height - H) // 2
-    m = big.crop((ox, oy, ox + W, oy + H))  # для анализа — в мировых координатах 640×360
-    # в игру идёт оригинал в полном разрешении (1280×720, та же обрезка), Sprite2D масштаб 0.5
+def build(name='beginning'):
+    cfg = MAPS[name]
+    SRC = os.path.join(ROOT, 'art_source', cfg['src'])
+    OUT_PNG = os.path.join(ROOT, 'assets', 'maps', name + '.png')
+    OUT_JSON = os.path.join(ROOT, 'assets', 'maps', name + '.json')
     src = Image.open(SRC).convert('RGB')
-    sx, sy = ox * STEP // 2, oy * STEP // 2
+    if cfg['native']:
+        nat = to_native(np.asarray(src))
+        big = Image.fromarray(nat).resize((nat.shape[1] * 2, nat.shape[0] * 2), Image.NEAREST)
+        ox, oy = (big.width - W) // 2, (big.height - H) // 2
+        m = big.crop((ox, oy, ox + W, oy + H))  # для анализа — в мировых координатах 640×360
+        sx, sy = ox * STEP // 2, oy * STEP // 2
+    else:
+        sx, sy = (src.width - W * 2) // 2, (src.height - H * 2) // 2
+        m = src.crop((sx, sy, sx + W * 2, sy + H * 2)).resize((W, H), Image.BOX)
+    # в игру идёт оригинал в полном разрешении (1280×720), Sprite2D масштаб 0.5
     src.crop((sx, sy, sx + W * 2, sy + H * 2)).save(OUT_PNG)
 
     rgb = np.asarray(m).astype(int)
@@ -74,8 +103,12 @@ def build():
     # кратчайший путь по скелету от левого края до правого (обрезает «усы»)
     ys, xs = np.nonzero(sk)
     nodes = {(y, x) for y, x in zip(ys, xs)}
-    start = min(nodes, key=lambda p: p[1])
-    goal = max(nodes, key=lambda p: (p[1], -p[0]))
+    if cfg['start']:
+        start = min(nodes, key=lambda p: (p[1] - cfg['start'][0]) ** 2 + (p[0] - cfg['start'][1]) ** 2)
+        goal = min(nodes, key=lambda p: (p[1] - cfg['goal'][0]) ** 2 + (p[0] - cfg['goal'][1]) ** 2)
+    else:
+        start = min(nodes, key=lambda p: p[1])
+        goal = max(nodes, key=lambda p: (p[1], -p[0]))
     from collections import deque
     prev = {start: None}; dq = deque([start])
     while dq:
@@ -100,8 +133,11 @@ def build():
         if np.hypot(*(p - path[-1])) >= 6: path.append(p)
     path = [list(map(float, p)) for p in path]
     # вход из-за левого края, конец — у Башни справа
-    path.insert(0, [-24.0, path[0][1]])
-    cut = next((i for i, p in enumerate(path) if p[0] >= BASE_X), len(path) - 1)
+    if cfg['entry'] == 'top':
+        path.insert(0, [path[0][0], -24.0])
+    else:
+        path.insert(0, [-24.0, path[0][1]])
+    cut = next((i for i, p in enumerate(path) if p[0] >= cfg['base_x'] and i > len(path) // 2), len(path) - 1)
     path = path[:cut + 1]
     # Башня стоит в конце дороги, зомби заходят прямо в её дверь
     end = path[-1]
@@ -119,7 +155,7 @@ def build():
     obstacle = ndimage.binary_opening(obstacle, iterations=1)  # мелкий мусор (цветы, травинки)
     # кроны деревьев и кусты по цвету от травы не отличить — отмечены вручную (x, y, радиус)
     yy, xx = np.mgrid[0:H, 0:W]
-    for (cx, cy, rr) in TREES:
+    for (cx, cy, rr) in cfg['trees']:
         obstacle |= (xx - cx) ** 2 + (yy - cy) ** 2 <= rr ** 2
     # проплешины земли — не препятствие (песчаный цвет вне дороги уже исключён через ~sand)
     gw, gh = W // CELL, H // CELL
@@ -142,7 +178,7 @@ def build():
 
 
 if __name__ == '__main__':
-    m, path, blocked, base = build()
+    m, path, blocked, base = build(sys.argv[1] if len(sys.argv) > 1 else 'beginning')
     # превью: путь красным, «нельзя строить» затемнено
     o = np.asarray(m.convert('RGBA')).copy()
     bl = np.repeat(np.repeat(blocked, CELL, 0), CELL, 1)

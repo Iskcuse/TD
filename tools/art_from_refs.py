@@ -27,9 +27,13 @@ def cut_bg(a, tol, flood=True):
     return np.isin(lab, list(edge))
 
 
-def shrink(rgba, size):
+def shrink(rgba, size, sharpen=False):
     """Уменьшение с учётом прозрачности и жёсткий край альфы (пиксель-арт без ореола)."""
     im = Image.fromarray(rgba, 'RGBA').convert('RGBa').resize(size, Image.LANCZOS).convert('RGBA')
+    if sharpen:
+        from PIL import ImageFilter
+        rgb = im.convert('RGB').filter(ImageFilter.UnsharpMask(radius=1.0, percent=90, threshold=1))
+        im = Image.merge('RGBA', (*rgb.split(), im.split()[3]))
     a = np.asarray(im).copy()
     a[..., 3] = np.where(a[..., 3] > 120, 255, 0)
     return Image.fromarray(a, 'RGBA')
@@ -152,65 +156,62 @@ def _cut_figure(crop, line_rows=()):
     return to_rgba(crop, ~fgm), fgm
 
 
-def hero_anim():
-    """Лист героя: 0 — к нам, 1 — спиной, 2 — профиль (стоит), 3–6 ходьба, 7–10 бег, 11–14 удар молотом.
-    Все кадры смотрят вправо (влево — отражение в игре). Кадр FW×FH, ноги на нижней строке."""
-    FW, FH = 100, 100
+def _sheet_frames(path, bands):
+    """Находит кадры на листе: в каждой полосе (y0, y1) — фигуры, разделённые пустыми столбцами.
+    Возвращает [(rgba, маска)] по порядку слева направо, сверху вниз."""
+    a = np.asarray(Image.open(path).convert('RGB'))
+    ci = a.astype(int)
+    bgc = np.median(ci[100:130, 600:700].reshape(-1, 3), axis=0)
+    linec = np.abs(ci - np.array([62, 69, 77])).max(2) <= 16
+    line_rows = [y for y in range(a.shape[0]) if linec[y, 60:1290].mean() > 0.5]
+    d = np.abs(ci - bgc).max(2)
+    fg = (d > 12) & ~linec
+    for y in line_rows:
+        for yy in (y - 1, y, y + 1):
+            fg[yy] &= d[yy] > 40
+    out = []
+    for (y0, y1) in bands:
+        pr = fg[y0:y1].sum(0) > 2
+        x = 0
+        while x < len(pr):
+            if pr[x]:
+                s0 = x
+                while x < len(pr) and pr[x:x + 12].any():
+                    x += 1
+                if x - s0 > 30:
+                    crop = a[y0:y1, s0 - 6:x + 6]
+                    rgba, fgm = _cut_figure(crop, [y - y0 for y in line_rows if y0 <= y < y1])
+                    ys, xs = np.nonzero(fgm)
+                    out.append((rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1],
+                                fgm[ys.min():ys.max() + 1, xs.min():xs.max() + 1]))
+            x += 1
+    return out
+
+
+def hero_anim(fig: int = 58, out: str = 'hero_anim.png'):
+    """Лист героя (кадр 100×100, ноги на нижней строке, текстура вдвое детальнее мира):
+    0 — к нам, 1 — спиной, 2 — профиль стоя, 3–6 ходьба вбок, 7–10 бег вбок (те же кадры, быстрее),
+    11–14 удар молотом, 15–18 ходьба вверх, 19–22 бег вверх, 23–26 ходьба вниз, 27–30 бег вниз.
+    Профиль смотрит вправо, влево — отражение в игре."""
+    FW = FH = int(fig * 100 / 88) // 2 * 2  # кадр с запасом под молот и плащ
+    s1 = _sheet_frames(os.path.join(REF, 'hero_anim_ref.png'), [(62, 262), (300, 495), (540, 732)])
+    s2 = _sheet_frames(os.path.join(REF, 'hero_updown_ref.png'), [(60, 207), (240, 385), (418, 566), (597, 736)])
+    assert len(s1) == 12 and len(s2) == 16, (len(s1), len(s2))
+    k1 = float(fig) / s1[0][1].shape[0]   # стойка к нам = fig px
+    k2 = float(fig) / s2[8][1].shape[0]   # ходьба вниз = fig px
+    idle, side, hit = s1[0:4], s1[4:8], s1[8:12]
+    order = [(idle[0], k1), (idle[3], k1), (idle[1], k1)] + [(f, k1) for f in side] + [(f, k1) for f in side] \
+        + [(f, k1) for f in hit] + [(f, k2) for f in s2]
     frames = []
-    # статичные виды из первого листа (высота 88)
-    st = Image.open(os.path.join(SPR, 'hero.png'))
-    sw = st.width // 4
-    for i in (0, 3, 1):
-        f = st.crop((i * sw, 0, (i + 1) * sw, st.height))
-        frames.append((f, f.width / 2.0))
-    a = np.asarray(Image.open(os.path.join(REF, 'hero_anim_ref.png')).convert('RGB'))
-    line_rows = [75, 135, 136, 187, 250, 321, 377, 378, 429, 483, 484, 559, 616, 664, 718, 719]
-    rows = {'walk': (60, 262, [(129, 281), (451, 562), (747, 900), (1063, 1183)]),
-            'run': (300, 495, [(110, 290), (425, 602), (735, 903), (1039, 1211)]),
-            'build': (540, 732, [(114, 283), (438, 597), (730, 926), (1041, 1237)])}
-    k = None
-    for name in ('walk', 'run', 'build'):
-        y0, y1, segs = rows[name]
-        for (x0, x1) in segs:
-            crop = a[y0:y1, x0 - 6:x1 + 6]
-            lr = [y - y0 for y in line_rows if y0 <= y < y1]
-            rgba, fgm = _cut_figure(crop, lr)
-            # крупнейший кусок + всё, что рядом (искры удара оставляем)
-            ys, xs = np.nonzero(fgm)
-            rgba = rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-            fg = fgm[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-            if k is None:
-                k = 88.0 / fg.shape[0]  # первая фигура ходьбы = 88 px, как статичные виды
-            h, w = fg.shape
-            img = shrink(rgba, (max(1, round(w * k)), max(1, round(h * k))))
-            # опорная точка по X — середина корпуса (строки 30–60 % высоты)
-            band = fg[int(h * 0.3):int(h * 0.6)]
-            cx = np.nonzero(band)[1].mean() * k
-            frames.append((img, cx))
-    # 15–18 ходьба вверх, 19–22 бег вверх, 23–26 ходьба вниз, 27–30 бег вниз (второй лист)
-    b = np.asarray(Image.open(os.path.join(REF, 'hero_updown_ref.png')).convert('RGB'))
-    lr2 = [68, 133, 199, 247, 312, 377, 426, 491, 556, 557, 605, 666, 728]
-    k2 = 88.0 / 143.0  # фигура «ходьба вниз» = 88 px, как вид спереди
-    ud = [(60, 207, [(161, 274), (462, 567), (777, 883), (1086, 1175)]),
-          (240, 385, [(158, 279), (458, 578), (763, 879), (1065, 1182)]),
-          (418, 566, [(167, 267), (471, 568), (777, 878), (1083, 1182)]),
-          (597, 736, [(156, 275), (462, 582), (766, 878), (1074, 1190)])]
-    for (y0, y1, segs) in ud:
-        for (x0, x1) in segs:
-            crop = b[y0:y1, x0 - 6:x1 + 6]
-            rgba, fgm = _cut_figure(crop, [y - y0 for y in lr2 if y0 <= y < y1])
-            ys, xs = np.nonzero(fgm)
-            rgba = rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-            fg = fgm[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-            h, w = fg.shape
-            img = shrink(rgba, (max(1, round(w * k2)), max(1, round(h * k2))))
-            band = fg[int(h * 0.15):int(h * 0.6)]
-            frames.append((img, np.nonzero(band)[1].mean() * k2))
+    for (rgba, fg), k in order:
+        h, w = fg.shape
+        img = shrink(rgba, (max(1, round(w * k)), max(1, round(h * k))), sharpen=True)
+        band = fg[int(h * 0.15):int(h * 0.6)]  # опора по X — середина корпуса
+        frames.append((img, np.nonzero(band)[1].mean() * k))
     sheet = Image.new('RGBA', (FW * len(frames), FH), (0, 0, 0, 0))
     for i, (img, cx) in enumerate(frames):
         x = i * FW + round(FW / 2 - cx)
-        y = FH - 2 - img.height
-        sheet.alpha_composite(img, (max(i * FW, x), max(0, y)))
+        sheet.alpha_composite(img, (min(max(i * FW, x), i * FW + FW - img.width), max(0, FH - 2 - img.height)))
     # финальная чистка: тонкие горизонтальные полоски цвета направляющих линий
     arr = np.asarray(sheet).copy()
     for _ in range(3):
@@ -223,8 +224,8 @@ def hero_anim():
         run = thin.copy()
         run[:, 1:-1] = thin[:, 1:-1] & (thin[:, :-2] | thin[:, 2:])
         arr[run, 3] = 0
-    Image.fromarray(arr).save(os.path.join(SPR, 'hero_anim.png'))
-    print('hero_anim frames', len(frames), 'scale %.3f' % k)
+    Image.fromarray(arr).save(os.path.join(SPR, out))
+    print(out, 'frames', len(frames), 'frame', FW, 'k1 %.3f k2 %.3f' % (k1, k2))
 
 
 def _cut_box(a, box, tol=10):
@@ -243,7 +244,28 @@ def base_tower():
     rgba = _cut_box(a, (217, 126, 644, 997))
     h, w = rgba.shape[:2]
     H = 104
-    shrink(rgba, (round(w * H / h), H)).save(os.path.join(SPR, 'base_tower.png'))
+    tower = np.asarray(shrink(rgba, (round(w * H / h), H))).copy()
+    # флаг: полотнище правее древка (строки 2–11, столбцы 27+) — отдельно, 6 кадров волны
+    Y0, Y1, X0 = 2, 12, 27
+    cloth = np.zeros_like(tower)
+    cloth[Y0:Y1, X0:] = tower[Y0:Y1, X0:]
+    tower[Y0:Y1, X0:] = 0
+    Image.fromarray(tower).save(os.path.join(SPR, 'base_tower.png'))
+    import math
+    N = 6
+    th, tw = tower.shape[:2]
+    sheet = np.zeros((th, tw * N, 4), np.uint8)
+    span = max(1, cloth.shape[1] - X0)
+    for f in range(N):
+        ph = f / N * math.tau
+        fr = np.zeros_like(cloth)
+        for x in range(X0, cloth.shape[1]):
+            t = (x - X0) / span
+            dy = round(1.6 * t * math.sin(ph - (x - X0) * 0.45))
+            col = cloth[:, x]
+            fr[:, x] = np.roll(col, dy, axis=0)
+        sheet[:, f * tw:(f + 1) * tw] = fr
+    Image.fromarray(sheet).save(os.path.join(SPR, 'base_flag.png'))
 
 
 def buttons():

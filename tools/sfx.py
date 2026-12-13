@@ -186,5 +186,40 @@ def music():
     save('lobby', render(96, 16, chords2, mel2, lead_duty=0.5, drums=False), 0.5, 'music')
 
 
+def sfx_towers():
+    """Звуки башен Липун, Салютница, Лучемёт, Бомбарда."""
+    d = 0.18  # Липун: «плевок» слизью — бульк вниз
+    save('shot_slime', tri(sweep(520, 160, d), d) * env(len(t_(d)), 0.002, curve=1.5)
+         + lowpass(noise(d, 3), 5) * 0.4 * env(len(t_(d)), 0.001, curve=4), 0.35)
+    d = 0.12
+    save('slime_hit', tri(sweep(300, 120, d), d) * env(len(t_(d)), 0.001, curve=2), 0.3)
+    d = 0.4  # Салютница: ракета — шипение с подъёмом
+    save('shot_rocket', lowpass(noise(d, 1), 2) * env(len(t_(d)), 0.01, curve=1.2) * 0.8
+         + square(sweep(300, 900, d), d, 0.25) * 0.2 * env(len(t_(d)), 0.01, curve=2), 0.4)
+    d = 0.5  # салют: хлопок и треск искр
+    crack = np.zeros(len(t_(d)))
+    for i in range(14):
+        at = int(rng.uniform(0.03, 0.45) * SR); n = int(0.012 * SR)
+        crack[at:at + n] += noise(0.012, 1)[:len(crack[at:at + n])] * 0.6
+    save('rocket_hit', lowpass(noise(d, 2), 4) * env(len(t_(d)), 0.001, curve=4) + crack, 0.5)
+    d = 0.25  # Лучемёт: гудящий разряд
+    save('beam', (square(220, d, 0.5) * 0.4 + square(331, d, 0.25) * 0.3 + noise(d, 1) * 0.15)
+         * env(len(t_(d)), 0.02, curve=0.6), 0.25)
+    d = 0.3
+    save('beam_ready', np.concatenate([square(f, 0.07, 0.25) * env(len(t_(0.07)), 0.001, curve=1) for f in (660, 880, 1320)]), 0.25)
+    d = 0.35  # Бомбарда: глухой выстрел вверх
+    save('bomb_fire', lowpass(noise(d, 4), 8) * env(len(t_(d)), 0.002, curve=2.5)
+         + square(sweep(140, 50, d), d) * 0.7 * env(len(t_(d)), 0.002, curve=2), 0.6)
+    d = 0.8  # свист падающей бомбы
+    save('bomb_fall', tri(sweep(1800, 500, d), d) * env(len(t_(d)), 0.05, curve=0.3), 0.25)
+    d = 1.1  # большой взрыв
+    save('bomb_boom', lowpass(noise(d, 5), 10) * env(len(t_(d)), 0.002, curve=2.2)
+         + square(sweep(90, 25, d), d) * 0.8 * env(len(t_(d)), 0.002, curve=1.8), 0.8)
+
+
 if __name__ == '__main__':
-    sfx(); music(); print('ok')
+    import sys
+    if 'towers' in sys.argv:
+        sfx_towers(); print('ok towers')
+    else:
+        sfx(); sfx_towers(); music(); print('ok')

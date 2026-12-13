@@ -15,15 +15,19 @@ var _slot_buttons: Array = []
 var _slot_costs: Array = []
 var _start: Button
 var _speed: Button
+var _auto: Button
+var _live: Label
+var _live_tower: Tower
+var _live_t: float = 0.0
 var _hint: Label
-var _toast: Label
-var _toast_tw: Tween
+var _toaster: Toaster
 var _banner: VBoxContainer
 var _banner_title: Label
 var _banner_sub: Label
 var _banner_tw: Tween
 var _vignette: ColorRect
 var _info: PanelContainer
+var _allies: VBoxContainer
 var _modal: Control
 
 
@@ -76,15 +80,25 @@ func _build() -> void:
 	_preview_box.add_child(prow)
 	_root.add_child(_preview_box)
 
+	# союзники в общем бою: имя, волна, жизни
+	_allies = UI.vbox(1)
+	_allies.position = Vector2(4, 56)
+	_root.add_child(_allies)
+	Net.players_changed.connect(_refresh_allies)
+	_refresh_allies()
+
 	# верх справа в ряд: скорость, волна с таймером, настройки
 	var right: HBoxContainer = UI.hbox(3)
 	_speed = UI.button("x1", cycle_speed, Vector2(28, 22))
 	_speed.tooltip_text = "Скорость игры [F]"
 	right.add_child(_speed)
+	_auto = UI.button("Auto", toggle_auto, Vector2(36, 22))
+	_auto.tooltip_text = "Auto [A]: следующая волна начинается сама, как только поле пусто.\nБонус за досрочный вызов не даётся."
+	right.add_child(_auto)
 	_start = UI.go_button("Начать волну", func() -> void: m.call_wave(), Vector2(122, 22))
 	right.add_child(_start)
 	right.add_child(UI.icon_button(Data.ui_tex("btn_settings_small"), 22.0, "Меню и настройки [Esc]", open_pause))
-	right.position = Vector2(640 - 4 - (28 + 122 + 22 + 6), 4)
+	right.position = Vector2(640 - 4 - (28 + 36 + 122 + 22 + 9), 4)
 	_root.add_child(right)
 
 	# низ по центру: башни
@@ -104,9 +118,16 @@ func _build() -> void:
 		if id != "":
 			var t: Dictionary = Data.TOWERS[id]
 			var lv: Dictionary = Data.tower_level(id, 0)
-			b.tooltip_text = "[%d] %s — %d монет\n%s\nУрон %s · дальность %d" % [i + 1, t["name"], int(lv["cost"]), t["desc"],
-				str(lv["damage"]).trim_suffix(".0"), int(lv["range"])]
+			b.tooltip_text = "[%d] %s — %d монет\n%s · цели: %s\n%s" % [i + 1, t["name"], int(lv["cost"]),
+				Data.tier(id)["name"], Data.targets_text(id), t["desc"]]
 			cost.text = str(int(lv["cost"]))
+			# полоска цвета класса под иконкой
+			var stripe: ColorRect = ColorRect.new()
+			stripe.color = Data.tier(id)["color"]
+			stripe.position = Vector2(4, 26)
+			stripe.size = Vector2(22, 1)
+			stripe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			b.add_child(stripe)
 		else:
 			b.disabled = true
 		var key: Label = UI.label(str(i + 1), 10, Pal.TEXT_DIM)
@@ -124,12 +145,8 @@ func _build() -> void:
 	_hint.position = Vector2(120, 302)
 	_hint.size = Vector2(400, 12)
 	_root.add_child(_hint)
-	_toast = UI.label("", 10, Pal.GREEN)
-	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_toast.position = Vector2(120, 288)
-	_toast.size = Vector2(400, 12)
-	_toast.modulate.a = 0.0
-	_root.add_child(_toast)
+	_toaster = Toaster.new()
+	_root.add_child(_toaster)
 
 	# баннер
 	_banner = UI.vbox(0)
@@ -212,9 +229,29 @@ func _refresh_preview() -> void:
 	_preview_box.reset_size()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if m != null and not m.game_over:
 		_refresh_start()
+		# живая строка в панели башни: заряд Лучемёта, перезарядка Бомбарды
+		_live_t -= delta
+		if _live_t <= 0.0 and _live != null and is_instance_valid(_live) and is_instance_valid(_live_tower):
+			_live_t = 0.1
+			_live.text = _live_text(_live_tower)
+
+
+func _refresh_allies() -> void:
+	if _allies == null or not is_instance_valid(_allies):
+		return
+	UI.clear(_allies)
+	if not Net.online():
+		return
+	for pid in Net.players.keys():
+		var p: Dictionary = Net.players[pid]
+		var pr: Array = p.get("prog", [])
+		var txt: String = "%s: %s" % [p.get("name", "?"), "в лобби" if p.get("scene", "lobby") == "lobby" else (
+			"волна %d/%d · %d жизней" % [pr[0], pr[2], pr[1]] if pr.size() == 3 else "в бою")]
+		var dead: bool = pr.size() == 3 and int(pr[1]) <= 0
+		_allies.add_child(UI.label(txt + (" — Башня пала" if dead else ""), 10, Pal.RED if dead else Pal.CYAN))
 
 
 func money_bump() -> void:
@@ -228,14 +265,7 @@ func set_hint(text: String, ok: bool) -> void:
 
 
 func toast(text: String, color: Color = Pal.GREEN) -> void:
-	_toast.text = text
-	_toast.add_theme_color_override("font_color", color)
-	if _toast_tw != null:
-		_toast_tw.kill()
-	_toast.modulate.a = 1.0
-	_toast_tw = create_tween()
-	_toast_tw.tween_interval(2.0)
-	_toast_tw.tween_property(_toast, "modulate:a", 0.0, 0.5)
+	_toaster.push(text, color)
 
 
 func banner(title: String, sub: String, color: Color) -> void:
@@ -271,6 +301,11 @@ func pick_slot(i: int) -> void:
 	if id == "":
 		return
 	var cost: int = int(Data.tower_level(id, 0)["cost"])
+	var lim: int = int(Data.TOWERS[id].get("max", 0))
+	if lim > 0 and m.count_towers(id) >= lim:
+		Audio.play("deny", 0.0)
+		toast("%s: не больше %d за бой" % [Data.TOWERS[id]["name"], lim], Pal.RED)
+		return
 	if m.money < cost:
 		Audio.play("deny", 0.0)
 		toast("Не хватает монет: нужно %d" % cost, Pal.RED)
@@ -285,14 +320,26 @@ func cycle_speed() -> void:
 	_update_toggles()
 
 
+func toggle_auto() -> void:
+	Game.auto_waves = not Game.auto_waves
+	Game.save()
+	_update_toggles()
+	toast("Auto: волны сами, без бонуса" if Game.auto_waves else "Auto выключен", Pal.GREEN if Game.auto_waves else Pal.TEXT_DIM)
+
+
 func _update_toggles() -> void:
 	_speed.text = "x%d" % int(Engine.time_scale)
+	_auto.text = "Auto"
+	_auto.theme_type_variation = &"GoButton" if Game.auto_waves else &""
+	_auto.modulate = Color.WHITE if Game.auto_waves else Color(0.8, 0.8, 0.8)
 
 
 # ---------- панель башни ----------
 
 func show_tower(t: Tower) -> void:
 	_info.visible = is_instance_valid(t)
+	_live = null
+	_live_tower = null
 	if not _info.visible:
 		return
 	UI.clear(_info)
@@ -304,16 +351,54 @@ func show_tower(t: Tower) -> void:
 	head.add_child(UI.pix(Data.tower_icon(t.id, t.level)))
 	var hc: VBoxContainer = UI.vbox(0)
 	hc.add_child(UI.label(t.info["name"], 15, Pal.GOLD))
-	hc.add_child(UI.label("Уровень %d · убито %d" % [t.level + 1, t.kills], 10, Pal.TEXT_DIM))
+	var tr: Dictionary = Data.tier(t.id)
+	hc.add_child(UI.label("%s · ур. %d/%d" % [tr["name"], t.level + 1, Data.tower_levels(t.id)], 10, tr["color"]))
 	head.add_child(hc)
 	col.add_child(head)
-	col.add_child(_stat("Урон", s["damage"], n.get("damage", null)))
-	col.add_child(_stat("Перезарядка", s["cooldown"], n.get("cooldown", null), true))
-	col.add_child(_stat("Дальность", s["range"], n.get("range", null)))
-	if float(s["splash"]) > 0.0 or float(n.get("splash", 0.0)) > 0.0:
-		col.add_child(_stat("Взрыв", s["splash"], n.get("splash", null)))
-	col.add_child(UI.label("Цели: %s" % ("земля" if t.info["ground"] else "воздух"), 10, Pal.TEXT_DIM))
-	col.add_child(UI.button("Цель: %s [T]" % t.mode_name(), func() -> void: m.cycle_selected_mode(), Vector2(0, 20)))
+	match t.kind:
+		"beam":
+			col.add_child(_stat("Урон/с", s["damage"], n.get("damage", null)))
+			col.add_child(_stat("Лампа", s["splash"], n.get("splash", null)))
+			col.add_child(_stat("Заряд, с", s["fire_time"], n.get("fire_time", null)))
+			col.add_child(_stat("Дальность", s["range"], n.get("range", null)))
+		"bomb":
+			col.add_child(_stat("Урон бомбы", s["damage"], n.get("damage", null)))
+			col.add_child(_stat("Радиус", s["splash"], n.get("splash", null)))
+			col.add_child(_stat("Перезарядка", s["cooldown"], n.get("cooldown", null), true))
+		_:
+			col.add_child(_stat("Урон", s["damage"], n.get("damage", null)))
+			col.add_child(_stat("Перезарядка", s["cooldown"], n.get("cooldown", null), true))
+			col.add_child(_stat("Дальность", s["range"], n.get("range", null)))
+			if float(s["splash"]) > 0.0 or float(n.get("splash", 0.0)) > 0.0:
+				col.add_child(_stat("Взрыв", s["splash"], n.get("splash", null)))
+			if s.has("slow"):
+				col.add_child(_stat("Замедл., %", float(s["slow"]) * 100.0, float(n["slow"]) * 100.0 if n.has("slow") else null))
+				if float(s.get("slow_radius", 0.0)) > 0.0 or float(n.get("slow_radius", 0.0)) > 0.0:
+					col.add_child(_stat("Растекание", s.get("slow_radius", 0.0), n.get("slow_radius", null)))
+			if s.has("rear"):
+				col.add_child(_stat("Салют", s["rear"], n.get("rear", null)))
+				if float(s.get("puddle", 0.0)) > 0.0 or float(n.get("puddle", 0.0)) > 0.0:
+					col.add_child(_stat("Лужа, ур/с", s.get("puddle", 0.0), n.get("puddle", null)))
+				if float(s.get("stun", 0.0)) > 0.0 or float(n.get("stun", 0.0)) > 0.0:
+					col.add_child(_stat("Оглушение", s.get("stun", 0.0), n.get("stun", null)))
+	var tl: Label = UI.label("Цели: %s" % Data.targets_text(t.id, t.level), 10, Pal.TEXT_DIM)
+	tl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tl.custom_minimum_size = Vector2(126, 0)
+	col.add_child(tl)
+	col.add_child(UI.label("Убито: %d" % t.kills, 10, Pal.TEXT_DIM))
+	if t.kind == "beam" or t.kind == "bomb":
+		_live = UI.label(_live_text(t), 10, Pal.FIRE)
+		_live_tower = t
+		col.add_child(_live)
+	if t.kind == "bomb":
+		col.add_child(UI.go_button("Бомба [B]", func() -> void: m.begin_bomb(t), Vector2(0, 22)))
+	else:
+		col.add_child(UI.button("Цель: %s [T]" % t.mode_name(), func() -> void: m.cycle_selected_mode(), Vector2(0, 20)))
+	if t.kind == "beam":
+		var ch: Button = UI.button("Зарядка (держать) [C]", func() -> void: pass, Vector2(0, 20))
+		ch.button_down.connect(func() -> void: m.charge_button = true)
+		ch.button_up.connect(func() -> void: m.charge_button = false)
+		col.add_child(ch)
 	if t.can_upgrade():
 		var cost: int = t.upgrade_cost()
 		var up: Button = UI.go_button("Улучшить: %d [U]" % cost, func() -> void: m.upgrade_selected(), Vector2(0, 22))
@@ -323,6 +408,14 @@ func show_tower(t: Tower) -> void:
 		col.add_child(UI.label("Макс. уровень", 10, Pal.GREEN))
 	col.add_child(UI.button("Продать: +%d [X]" % t.sell_value(), func() -> void: m.sell_selected(), Vector2(0, 20)))
 	_info.reset_size()
+
+
+func _live_text(t: Tower) -> String:
+	if t.kind == "beam":
+		return ("Перезарядка %d%%" if t.reloading else "Заряд %d%%") % roundi(t.charge * 100.0)
+	if t.kind == "bomb":
+		return "Бомба готова!" if t.bomb_ready() else "Бомба через %d с" % ceili(t.bomb_left)
+	return ""
 
 
 ## Строка характеристики: «Урон 2 → 3» (зелёным, если станет лучше).
@@ -373,7 +466,6 @@ func open_pause() -> void:
 	body.add_child(mus)
 	body.add_child(UI.button("Заново", func() -> void: m.leave(); get_tree().reload_current_scene(), Vector2(0, 22)))
 	body.add_child(UI.button("Выйти в лобби", func() -> void: m.leave(); Game.go_lobby(), Vector2(0, 22)))
-	body.add_child(UI.button("Выйти из игры", func() -> void: m.leave(); get_tree().quit(), Vector2(0, 22)))
 	body.add_child(UI.label("Esc — продолжить · F11 — полный экран", 10, Pal.TEXT_DIM))
 
 

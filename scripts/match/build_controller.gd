@@ -9,6 +9,8 @@ const TOWER_SPACING: float = 24.0
 
 var match_ref: Node
 var placing: String = ""
+## Бомбарда, для которой выбираем место удара (null — не выбираем).
+var bomb_tower: Tower
 var selected: Tower
 var _hovered: Tower
 var _last_hint: String = "~"
@@ -37,9 +39,15 @@ func can_place(p: Vector2, id: String) -> String:
 			return "Место занято"
 	if p.distance_to(m.base_pos) < 30.0:
 		return "Слишком близко к Башне"
+	for c in m.craters:
+		if p.distance_to(c[0]) < float(c[1]):
+			return "Здесь кратер (ещё %d волн.)" % maxi(int(c[2]) - m.waves.current, 1)
 	for t in m.towers:
 		if p.distance_to(t.position) < TOWER_SPACING:
 			return "Мешает другая башня"
+	var lim: int = int(Data.TOWERS[id].get("max", 0))
+	if lim > 0 and m.count_towers(id) >= lim:
+		return "Не больше %d за бой" % lim
 	if m.money < int(Data.tower_level(id, 0)["cost"]):
 		return "Не хватает монет"
 	return ""
@@ -49,11 +57,20 @@ func can_place(p: Vector2, id: String) -> String:
 
 func begin(id: String) -> void:
 	select(null)
+	bomb_tower = null
 	placing = id
 	queue_redraw()
 
 
+func begin_bomb(t: Tower) -> void:
+	placing = ""
+	bomb_tower = t
+	_emit_hint("ЛКМ — сбросить бомбу · Q/ПКМ — отмена", true)
+	queue_redraw()
+
+
 func cancel() -> void:
+	bomb_tower = null
 	placing = ""
 	_emit_hint("", true)
 	queue_redraw()
@@ -90,14 +107,14 @@ func select(t: Tower) -> void:
 
 func _process(_delta: float) -> void:
 	var p: Vector2 = get_global_mouse_position().round()
-	var h: Tower = tower_at(p) if placing == "" else null
+	var h: Tower = tower_at(p) if placing == "" and bomb_tower == null else null
 	if h != _hovered:
 		if is_instance_valid(_hovered):
 			_hovered.hovered = false
 		_hovered = h
 		if h != null:
 			h.hovered = true
-	if placing != "":
+	if placing != "" or bomb_tower != null:
 		queue_redraw()
 
 
@@ -108,12 +125,25 @@ func _emit_hint(text: String, ok: bool) -> void:
 
 
 func _draw() -> void:
+	if bomb_tower != null:
+		# прицел бомбы: белый круг радиуса взрыва и стрелка вниз
+		var bp: Vector2 = get_global_mouse_position().round()
+		var r0: float = float(bomb_tower.stats()["splash"])
+		var t0: float = Time.get_ticks_msec() / 1000.0
+		draw_set_transform(bp, 0.0, Vector2(1.0, 0.45))
+		draw_circle(Vector2.ZERO, r0, Color(1, 1, 1, 0.08))
+		draw_arc(Vector2.ZERO, r0, 0.0, TAU, 72, Color(1, 1, 1, 0.85), 1.0)
+		draw_set_transform(Vector2.ZERO)
+		var ay: float = bp.y - 14.0 - roundf(absf(sin(t0 * 5.0)) * 4.0)
+		draw_colored_polygon(PackedVector2Array([bp + Vector2(-5, ay - bp.y), bp + Vector2(5, ay - bp.y), bp + Vector2(0, ay - bp.y + 6)]), Color.WHITE)
+		draw_rect(Rect2(bp.x - 1, ay - 8, 3, 8), Color.WHITE)
+		return
 	if placing == "":
 		return
 	var p: Vector2 = get_global_mouse_position().round()
 	var why: String = can_place(p, placing)
 	var ok: bool = why == ""
-	_emit_hint("ЛКМ — поставить · Shift — ещё · ПКМ — отмена" if ok else why, ok)
+	_emit_hint("ЛКМ — поставить · Shift — ещё · Q/ПКМ — отмена" if ok else why, ok)
 	var r: float = float(Data.tower_level(placing, 0)["range"])
 	var col: Color = Color(1, 1, 1) if ok else Color(1.0, 0.35, 0.35)
 	draw_circle(p, r, Color(col, 0.07))
@@ -122,7 +152,7 @@ func _draw() -> void:
 	draw_circle(Vector2.ZERO, 13.0, Color(0, 0, 0, 0.3))
 	draw_set_transform(Vector2.ZERO)
 	var tex: Texture2D = Data.sprite(Data.TOWERS[placing]["sprite"])
-	var w: float = tex.get_width() / 3.0
+	var w: float = tex.get_width() / float(Data.tower_levels(placing))
 	var hgt: float = tex.get_height()
 	draw_texture_rect_region(tex, Rect2(p.x - roundf(w / 2.0), p.y - hgt + 3.0, w, hgt), Rect2(0, 0, w, hgt),
 		Color.WHITE if ok else Color(1, 0.45, 0.45, 0.8))

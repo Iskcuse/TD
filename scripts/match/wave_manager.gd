@@ -64,10 +64,11 @@ func preview(index: int = -1) -> Dictionary:
 	return out
 
 
-func call_next() -> int:
+## with_bonus = false — без бонуса за досрочный вызов (режим Auto).
+func call_next(with_bonus: bool = true) -> int:
 	if not can_call_next():
 		return 0
-	var bonus: int = early_bonus()
+	var bonus: int = early_bonus() if with_bonus else 0
 	time_left = -1.0
 	current += 1
 	_alive[current] = 0
